@@ -28,10 +28,10 @@ import type { ThreadService } from "../types.ts";
 import type { LoaderStyle } from "../prefs/settings.ts";
 import { buildStatusTree, threadActivity, type StatusRow } from "./thread-tree.ts";
 import {
-  AGENT_PROGRESS_INTERVAL,
   agentProgressIcon,
   agentTypeBadge,
   agentTypeLabel,
+  loaderInterval,
   showThreads,
   threadMetrics,
 } from "./ui.ts";
@@ -146,7 +146,7 @@ export class StatusDialog {
         (thread) =>
           thread.path !== ROOT && (thread.state === "starting" || thread.state === "running"),
       )
-      ? AGENT_PROGRESS_INTERVAL
+      ? loaderInterval(this.loaderStyle, this.nerdFontIcons)
       : 1000;
     if (this.timer !== undefined && this.refreshDelay === delay) return;
     this.stopRefresh();

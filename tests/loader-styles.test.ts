@@ -17,6 +17,7 @@ import {
   agentProgressIcon,
   availableLoaderStyles,
   effectiveLoaderStyle,
+  loaderInterval,
 } from "../src/ui/agent-loader.ts";
 import {
   agentTypeLabel,
@@ -112,7 +113,7 @@ test("every family cycles all frames, freezes RPC, and has distinct stable compl
     assert.equal(new Set(Object.values(loader.states)).size, 4);
     for (const state of ["starting", "running"] as const) {
       for (const [index, glyph] of loader.frames.entries()) {
-        const now = index * AGENT_PROGRESS_INTERVAL;
+        const now = index * loaderInterval(loaderStyle, true);
         assert.equal(agentProgressIcon({ state }, true, now, true, loaderStyle), glyph);
         assert.equal(agentProgressIcon({ state }, true, now, false, loaderStyle), loader.frames[0]);
         assert.equal(
@@ -130,7 +131,7 @@ test("every family cycles all frames, freezes RPC, and has distinct stable compl
         agentProgressIcon(
           { state },
           true,
-          loader.frames.length * AGENT_PROGRESS_INTERVAL,
+          loader.frames.length * loaderInterval(loaderStyle, true),
           true,
           loaderStyle,
         ),
@@ -157,6 +158,29 @@ test("every family cycles all frames, freezes RPC, and has distinct stable compl
   for (const state of ["completed", "paused", "failed", "stopped"] as const) {
     assert.equal(new Set(LOADER_STYLES.map((style) => AGENT_LOADERS[style].states[state])).size, 4);
   }
+});
+
+test("braille cycles faster than the base cadence while other families keep it", () => {
+  assert.equal(loaderInterval("braille", true), 120);
+  // Nerd Font fallback keeps the base cadence because it renders the ASCII family.
+  assert.equal(loaderInterval("circle", false), AGENT_PROGRESS_INTERVAL);
+  for (const style of LOADER_STYLES) {
+    if (style !== "braille") assert.equal(loaderInterval(style, true), AGENT_PROGRESS_INTERVAL);
+  }
+  const frames = AGENT_LOADERS.braille.frames;
+  assert.equal(agentProgressIcon({ state: "running" }, true, 0, true, "braille"), frames[0]);
+  assert.equal(agentProgressIcon({ state: "running" }, true, 119, true, "braille"), frames[0]);
+  assert.equal(agentProgressIcon({ state: "running" }, true, 120, true, "braille"), frames[1]);
+  assert.equal(
+    agentProgressIcon(
+      { state: "running" },
+      true,
+      frames.length * loaderInterval("braille", true),
+      true,
+      "braille",
+    ),
+    frames[0],
+  );
 });
 
 test("separate loader prefix never loosens custom-role or terminal-control validation", () => {

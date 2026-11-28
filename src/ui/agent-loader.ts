@@ -13,6 +13,8 @@ export const AGENT_LOADERS: Record<
     requiresNerdFont: boolean;
     frames: readonly string[];
     states: Record<SettledState, string>;
+    /** Frame duration in ms when it differs from AGENT_PROGRESS_INTERVAL. */
+    interval?: number;
   }
 > = {
   circle: {
@@ -31,6 +33,7 @@ export const AGENT_LOADERS: Record<
     label: "Braille",
     requiresNerdFont: false,
     frames: Array.from("⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"),
+    interval: 120,
     states: { completed: "✓", paused: "Ⅱ", failed: "×", stopped: "■" },
   },
   hourglass: {
@@ -72,6 +75,12 @@ export function effectiveLoaderStyle(style: LoaderStyle, nerdFontIcons: boolean)
   return !nerdFontIcons && AGENT_LOADERS[style].requiresNerdFont ? "ascii" : style;
 }
 
+/** Frame cadence for the effective style; most families run at the base interval. */
+export function loaderInterval(style: LoaderStyle, nerdFontIcons: boolean): number {
+  const { interval } = AGENT_LOADERS[effectiveLoaderStyle(style, nerdFontIcons)];
+  return interval ?? AGENT_PROGRESS_INTERVAL;
+}
+
 /** RPC/non-animated hosts use the first running frame and all settled indicators. */
 export function agentProgressIcon(
   thread: Pick<ThreadView, "state">,
@@ -82,7 +91,8 @@ export function agentProgressIcon(
 ): string | undefined {
   const loader = AGENT_LOADERS[effectiveLoaderStyle(loaderStyle, nerdFontIcons)];
   if (thread.state === "starting" || thread.state === "running") {
-    const index = animate ? Math.floor(Math.max(0, now) / AGENT_PROGRESS_INTERVAL) : 0;
+    const interval = loader.interval ?? AGENT_PROGRESS_INTERVAL;
+    const index = animate ? Math.floor(Math.max(0, now) / interval) : 0;
     return loader.frames[index % loader.frames.length];
   }
   return loader.states[thread.state];

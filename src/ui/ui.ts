@@ -35,8 +35,8 @@ import {
 } from "./dialog.ts";
 import { getModelPreferences } from "../prefs/models.ts";
 import type { LoaderStyle, WidgetMode } from "../prefs/settings.ts";
-import { AGENT_PROGRESS_INTERVAL, agentProgressIcon, isAgentLoaderGlyph } from "./agent-loader.ts";
-export { AGENT_PROGRESS_INTERVAL, agentProgressIcon } from "./agent-loader.ts";
+import { agentProgressIcon, isAgentLoaderGlyph, loaderInterval } from "./agent-loader.ts";
+export { AGENT_PROGRESS_INTERVAL, agentProgressIcon, loaderInterval } from "./agent-loader.ts";
 import { buildStatusTree, lastStarted, threadActivity, type StatusRow } from "./thread-tree.ts";
 import {
   THINKING_LEVELS,
@@ -481,7 +481,7 @@ export function updateWidget(
     (tui) => {
       let timer: ReturnType<typeof setInterval> | undefined;
       if (snapshot.some(isLive)) {
-        timer = setInterval(() => tui.requestRender(), AGENT_PROGRESS_INTERVAL);
+        timer = setInterval(() => tui.requestRender(), loaderInterval(loaderStyle, nerdFontIcons));
         timer.unref();
       }
       return {
