@@ -34,6 +34,7 @@ async function withCommands(
     tools: Map<string, any>;
     widgets: unknown[];
     events: EventBus;
+    entryRenderers: Map<string, Function>;
   }) => Promise<void>,
   options: { initialMode?: "off" | "orchestration" } = {},
 ) {
@@ -72,8 +73,10 @@ async function withCommands(
   let command: any;
   const tools = new Map<string, any>();
   const events = createEventBus();
+  const entryRenderers = new Map<string, Function>();
   const pi = {
     getCommands: () => [],
+    registerEntryRenderer: (type: string, renderer: Function) => entryRenderers.set(type, renderer),
     events,
     registerTool(tool: any) {
       tools.set(tool.name, tool);
@@ -116,6 +119,7 @@ async function withCommands(
       tools,
       widgets,
       events,
+      entryRenderers,
     });
   } finally {
     await hooks.get("session_shutdown")?.({}, ctx);
@@ -529,4 +533,37 @@ test("parent public capability probe reports version/protocol only while manager
       { initialMode },
     );
   }
+});
+
+test("startup agent entry survives notifications and hides stale sessions", async () => {
+  await withCommands(async ({ hooks, ctx, cwd, notifications, entryRenderers }) => {
+    const settings = join(cwd, "subagent-manager", "settings.json");
+    const entries = () =>
+      ctx.sessionManager
+        .getEntries()
+        .filter(
+          (entry) =>
+            entry.type === "custom" && entry.customType === "pi-subagent:startup-agents:v1",
+        );
+    const render = entryRenderers.get("pi-subagent:startup-agents:v1")!;
+    mkdirSync(join(cwd, "subagent-manager"), { recursive: true });
+    for (const mode of ["opportunistic", "orchestration", "off"]) {
+      writeFileSync(settings, JSON.stringify({ subagentMode: mode }));
+      const count = entries().length;
+      await hooks.get("session_start")!({ reason: "startup" }, ctx);
+      assert.equal(entries().length, count + (mode === "off" ? 0 : 1), mode);
+      if (mode !== "off") {
+        const current = entries().at(-1)!;
+        ctx.ui.notify("another startup status", "info");
+        assert.match(
+          render(current, {}, ctx.ui.theme).render(120).join("\n"),
+          /\[Agents\].*\n.*\bcoder\b/,
+        );
+        assert.ok(notifications.includes("another startup status"));
+      }
+      await hooks.get("session_start")!({ reason: "resume" }, ctx);
+      assert.equal(entries().length, count + (mode === "off" ? 0 : 1));
+      for (const entry of entries()) assert.equal(render(entry, {}, ctx.ui.theme), undefined);
+    }
+  });
 });

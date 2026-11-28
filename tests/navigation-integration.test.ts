@@ -127,6 +127,7 @@ async function fixture(
     },
     on: (event: string, handler: Function) => hooks.set(event, handler),
     registerTool() {},
+    registerEntryRenderer() {},
     registerCommand: (_name: string, definition: any) => {
       command = definition;
     },

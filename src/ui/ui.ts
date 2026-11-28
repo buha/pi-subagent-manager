@@ -97,6 +97,18 @@ export function agentTypeLabel(
   return `${progress}${role}${sanitizeText(type)}`;
 }
 
+/** Startup resource list: role colors are foregrounds rather than status pills. */
+export function agentStartupList(
+  agents: AgentType[],
+  theme: Pick<Theme, "fg">,
+  nerdFontIcons: boolean,
+): string {
+  const names = agents.map((agent) =>
+    theme.fg(agentColorToken(agent.color), agentTypeLabel(agent.name, agent.icon, nerdFontIcons)),
+  );
+  return `${theme.fg("warning", "[Agents]")}\n  ${names.length ? names.join(", ") : "(none)"}`;
+}
+
 export function agentTypeBadge(
   type: string,
   color: string | undefined,

@@ -434,6 +434,7 @@ async function withExtension(
       },
     },
     registerTool() {},
+    registerEntryRenderer() {},
     registerCommand() {},
     on: (name: string, handler: Function) => hooks.set(name, handler),
     appendEntry: (type: string, data: unknown) => session.appendCustomEntry(type, data),

@@ -6,7 +6,7 @@ import {
 import { randomUUID } from "node:crypto";
 import { buildSessionContext, getAgentDir } from "@earendil-works/pi-coding-agent";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { fuzzyFilter } from "@earendil-works/pi-tui";
+import { fuzzyFilter, Text } from "@earendil-works/pi-tui";
 import { ConfigStore } from "./prefs/config.ts";
 import {
   IMPORT_REQUEST_PREFIX,
@@ -29,13 +29,14 @@ import { createInheritedToolSource } from "./orch/inherited-tools.ts";
 import { subagentPrompt } from "./orch/prompt.ts";
 import { ChecklistMetaMirror, checklistStatus } from "./orch/checklist-integration.ts";
 import { agentTools } from "./orch/tools.ts";
-import { editAgentTypes, updateWidget } from "./ui/ui.ts";
+import { agentStartupList, editAgentTypes, updateWidget } from "./ui/ui.ts";
 import { canOpenDialog, dialogMenu } from "./ui/dialog.ts";
 import type { ThreadEvent, ThreadView } from "./types.ts";
 import { COST_ENTRY, CostLedger } from "./orch/cost-ledger.ts";
 import { readRegistry, RegistryWriter } from "./orch/registry.ts";
 import { CostFooterController } from "./ui/cost-footer.ts";
 
+const STARTUP_AGENTS_ENTRY = "pi-subagent:startup-agents:v1";
 const ROOT_MAILBOX_ENTRY = "pi-subagent:root-mailbox:v1";
 const ROOT_SUMMARY_MESSAGE = "pi-subagent:final-recap";
 const ROOT_WAKE_MESSAGE = "pi-subagent:wake";
@@ -54,6 +55,12 @@ export default function piSubagent(pi: ExtensionAPI): void {
     if (capabilityActive && limits.subagentMode !== "off") respondDiagnosticCapability(payload);
   });
   let context: ExtensionContext | undefined;
+  let startupAgents:
+    { id: string; agents: ReturnType<ConfigStore["list"]>; icons: boolean } | undefined;
+  pi.registerEntryRenderer<{ id: string }>(STARTUP_AGENTS_ENTRY, (entry, _options, theme) => {
+    if (!startupAgents || entry.data?.id !== startupAgents.id) return undefined;
+    return new Text(agentStartupList(startupAgents.agents, theme, startupAgents.icons), 0, 0);
+  });
   const inheritedTools = createInheritedToolSource(pi);
   let store = new ConfigStore({
     cwd: process.cwd(),
@@ -706,10 +713,20 @@ export default function piSubagent(pi: ExtensionAPI): void {
   };
   pi.on("session_start", async (event, ctx) => {
     capabilityActive = true;
+    startupAgents = undefined;
     await attachSession(ctx, true, event.reason !== "startup");
-    if (limits.subagentMode !== "off") await importAgents(ctx, true);
+    if (limits.subagentMode !== "off") {
+      await importAgents(ctx, true);
+      if (event.reason === "startup" && ctx.hasUI && ctx.mode === "tui") {
+        startupAgents = { id: randomUUID(), agents: store.list(), icons: limits.nerdFontIcons };
+        pi.appendEntry(STARTUP_AGENTS_ENTRY, { id: startupAgents.id });
+      }
+    }
   });
-  pi.on("session_tree", async (_event, ctx) => attachSession(ctx));
+  pi.on("session_tree", async (_event, ctx) => {
+    startupAgents = undefined;
+    await attachSession(ctx);
+  });
   const stopWorkingThreads = async () => {
     cancelSummary();
     closeNavigation();
