@@ -530,7 +530,7 @@ export function createDriverFactory(
         options.type.systemPrompt,
         `Your thread path is ${options.path}.`,
         options.parentPath
-          ? `Your lexical parent is ${options.parentPath}; inherited conversation comes only from that parent.`
+          ? `Your lexical parent is ${options.parentPath}; inherited conversation comes only from that parent. Treat it as historical context, not your assignment; do not replay its tasks or actions. Your initial assignment is the task message after that history; follow subsequent instructions for your thread.`
           : "You are an independent root thread with no inherited history.",
         "When finished, give your final answer normally so it can be handed back. To retain unfinished work without a final answer, call agent_pause (if available), then stop; resume only when instructed.",
         delegationGuidance(options.canSpawnChildren !== false),

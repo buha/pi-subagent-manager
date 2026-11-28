@@ -1187,6 +1187,7 @@ test("isolated real SDK driver without credentials", async (t) => {
           options({
             type: { ...options().type, model: "runtime-test/model/with/slashes" },
             inherited: [
+              { role: "user", content: "parent task", timestamp: Date.now() },
               answer("inherited answer"),
               {
                 role: "custom",
@@ -1223,10 +1224,16 @@ test("isolated real SDK driver without credentials", async (t) => {
           "ONLY CHILD PROMPT",
           "Your thread path is /root/child",
           "Your lexical parent is /root",
+          "Treat it as historical context, not your assignment; do not replay its tasks or actions.",
+          "Your initial assignment is the task message after that history; follow subsequent instructions for your thread.",
           "agent_pause",
         ])
           assert.ok(system.includes(marker), marker);
         assert.ok(!system.includes("PARENT CONTEXT") && !system.includes("PARENT APPEND"));
+        const messages = requests.at(-1)!.messages;
+        const parentTask = messages.findIndex((msg) => messageText(msg) === "parent task");
+        const childTask = messages.findIndex((msg) => messageText(msg) === "task");
+        assert.ok(parentTask >= 0 && childTask > parentTask, "child task follows inherited history");
         assert.equal(countMessages(driver.snapshot(), "custom", "Inherited extension context"), 1);
         assert.ok(
           driver
