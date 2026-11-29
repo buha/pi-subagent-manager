@@ -47,7 +47,7 @@ interface Record {
   timeoutTimer?: ReturnType<typeof setTimeout>;
   pauseRequested: boolean;
   stopRequested: boolean;
-  wakeRootRequested?: boolean;
+  wakeParentRequested?: boolean;
   observationRevision?: number;
   driverGeneration?: number;
   transcriptSource?: TranscriptSnapshot;
@@ -178,8 +178,8 @@ export class ThreadManager {
       steer: (path, message, timeoutMs) => this.steer(caller, path, message, timeoutMs),
       wait: (path, timeoutMs, signal) => this.wait(caller, path, timeoutMs, signal),
       update: (message) => this.update(caller, message),
-      pause: (reason, wakeRoot) => this.pause(caller, reason, wakeRoot),
-      stop: (path, wakeRoot) => this.stop(caller, path, wakeRoot),
+      pause: (reason, wakeParent) => this.pause(caller, reason, wakeParent),
+      stop: (path, wakeParent) => this.stop(caller, path, wakeParent),
     };
   }
   get(path: string, caller = "/root"): ThreadView {
@@ -498,25 +498,25 @@ export class ThreadManager {
     });
     return this.view(record);
   }
-  pause(caller: string, reason: string, wakeRoot = false): ThreadView {
+  pause(caller: string, reason: string, wakeParent = false): ThreadView {
     const record = this.record(caller);
     if (!active(record.view)) throw new Error("Only a working child may pause itself");
     record.pauseRequested = true;
-    if (wakeRoot) record.wakeRootRequested = true;
+    if (wakeParent) record.wakeParentRequested = true;
     record.view.status = reason.trim() || "Awaiting further input";
     delete record.view.summary;
     this.touch(record);
     // Remains running until the SDK settles. No interim final answer leaks through wait().
     return this.view(record);
   }
-  async stop(caller: string, path: string, wakeRoot = false): Promise<ThreadView> {
+  async stop(caller: string, path: string, wakeParent = false): Promise<ThreadView> {
     path = canonicalPath(path, caller);
     this.assertAccess(caller, path);
     const record = this.record(path);
     const targets = [...this.records.values()].filter(
       (item) => item === record || (isDescendant(item.view.path, path) && active(item.view)),
     );
-    if (wakeRoot && active(record.view)) record.wakeRootRequested = true;
+    if (wakeParent && active(record.view)) record.wakeParentRequested = true;
     const runs = new Map(targets.map((item) => [item, { id: item.runId, run: item.run }]));
     for (const item of targets) {
       item.stopRequested = true;
@@ -636,10 +636,32 @@ export class ThreadManager {
     }
     return parts.slice(-2).join("\n---\n").slice(-2000);
   }
-  async deliver(path: string, content: string): Promise<void> {
+  async deliver(path: string, content: string, wakeParent = false): Promise<void> {
     // Restored parents may be idle and unopened; reports still belong in their retained transcript.
-    const driver = await this.ensureDriver(this.record(path), true);
+    const record = this.record(path);
+    const driver = await this.ensureDriver(record, true);
+    const admission =
+      wakeParent && active(record.view) && !record.pauseRequested && !record.stopRequested
+        ? { driver, runId: record.runId, run: record.run }
+        : undefined;
     await driver.sendUpdate(content);
+    if (!admission) return;
+    if (
+      record.driver !== admission.driver ||
+      record.runId !== admission.runId ||
+      record.run !== admission.run ||
+      !active(record.view) ||
+      record.pauseRequested ||
+      record.stopRequested
+    )
+      return;
+    const wake =
+      "A child settlement requested your attention (see the preceding subagent update). " +
+      "Inspect it and continue or recap the work as appropriate.";
+    // Follow-up, unlike steering, waits until the current turn reaches a safe boundary.
+    if (!driver.followUp) throw new Error("The parent driver does not support safe follow-up wake");
+    await driver.followUp(wake);
+    // The update remains retained if the SDK has already closed follow-up admission.
   }
   async shutdown(): Promise<void> {
     this.disposed = true;
@@ -668,7 +690,7 @@ export class ThreadManager {
     this.freezeElapsed(record);
     record.pauseRequested = false;
     record.stopRequested = false;
-    record.wakeRootRequested = false;
+    record.wakeParentRequested = false;
     record.startup = new AbortController();
     record.view.state = "starting";
     record.view.status = "Starting";
@@ -730,7 +752,7 @@ export class ThreadManager {
             thread: this.view(record),
             recipient: record.view.parent ?? record.view.owner,
             async: record.async === true,
-            ...(record.wakeRootRequested ? { wakeRoot: true } : {}),
+            ...(record.wakeParentRequested ? { wakeParent: true } : {}),
           });
       }
     });

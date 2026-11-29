@@ -161,6 +161,7 @@ export interface AgentDriver {
   abort(): Promise<void>;
   dispose(): void | Promise<void>;
   sendUpdate(content: string): Promise<void> | void;
+  followUp?(message: string): Promise<boolean | void> | boolean | void;
   sessionFile?: string;
   sessionLeafId?: string | null;
 }
@@ -230,8 +231,8 @@ export interface ThreadService {
   steer(path: string, message?: string, timeoutMs?: number): Promise<ThreadView>;
   wait(path: string, timeoutMs?: number, signal?: AbortSignal): Promise<ThreadView>;
   update(message: string): ThreadView;
-  pause(reason: string, wakeRoot?: boolean): ThreadView;
-  stop(path: string, wakeRoot?: boolean): Promise<ThreadView>;
+  pause(reason: string, wakeParent?: boolean): ThreadView;
+  stop(path: string, wakeParent?: boolean): Promise<ThreadView>;
 }
 export type DriverFactory = (options: DriverOptions) => Promise<AgentDriver>;
 export type ThreadEvent =
@@ -239,7 +240,7 @@ export type ThreadEvent =
   | { kind: "change"; thread: ThreadView }
   | { kind: "metrics"; thread: ThreadView }
   | { kind: "update"; thread: ThreadView; message: string; recipient: string }
-  | { kind: "settled"; thread: ThreadView; recipient: string; async: boolean; wakeRoot?: boolean }
+  | { kind: "settled"; thread: ThreadView; recipient: string; async: boolean; wakeParent?: boolean }
   /** A spawn timeout elapsed while the child is still running. The child is NOT stopped. */
   | {
       kind: "timeout";

@@ -1393,6 +1393,82 @@ test("isolated real SDK driver without credentials", async (t) => {
     });
 
     await t.test(
+      "follow-up admission spans a live SDK run only through its final drain",
+      async () => {
+        next = answer("startup accepted");
+        const startup = await create(options({ path: "/root/startup-follow-up" }));
+        const startupCalls = calls;
+        assert.equal(await startup.followUp!("queued before prompt"), true);
+        await startup.prompt("startup task");
+        assert.equal(
+          calls,
+          startupCalls + 2,
+          "a follow-up admitted before prompt starts is retained",
+        );
+
+        const extensionDir = path.join(directory, "extensions");
+        await mkdir(extensionDir, { recursive: true });
+        const extensionFile = path.join(extensionDir, "boundary.ts");
+        await writeFile(
+          extensionFile,
+          `export default function(pi) {
+          let starts = 0;
+          let continued = false;
+          pi.on("agent_start", async () => {
+            if (++starts === 2) await (globalThis).wakeAtAgentStart();
+          });
+          pi.on("agent_end", async () => {
+            if (continued) return;
+            continued = true;
+            await (globalThis).wakeAtAgentEnd();
+          });
+          pi.on("agent_settled", async () => {
+            await (globalThis).wakeAtAgentSettled();
+          });
+        }`,
+        );
+        subagentExtensions = ["$PI_CODING_AGENT_DIR/extensions/boundary.ts"];
+        const globals = globalThis as unknown as Record<string, unknown>;
+        let endAdmission: boolean | void = undefined;
+        let startAdmission: boolean | void = undefined;
+        let settledAdmission: boolean | void = undefined;
+        try {
+          const boundary = await create(options({ path: "/root/follow-up-boundary" }));
+          globals.wakeAtAgentEnd = async () => {
+            endAdmission = await boundary.followUp!("safe agent_end continuation");
+          };
+          globals.wakeAtAgentStart = async () => {
+            startAdmission = await boundary.followUp!("safe fresh agent_start");
+          };
+          globals.wakeAtAgentSettled = async () => {
+            settledAdmission = await boundary.followUp!("too late after final drain");
+          };
+          const boundaryCalls = calls;
+          next = answer("boundary complete");
+          await boundary.prompt("boundary task");
+          assert.equal(endAdmission, true, "agent_end handlers must retain admission");
+          assert.equal(startAdmission, true, "a fresh continuation must reopen admission first");
+          assert.equal(
+            calls,
+            boundaryCalls + 3,
+            "agent_end and agent_start handlers can safely continue the run",
+          );
+          assert.equal(
+            settledAdmission,
+            false,
+            "settling SDKs must not accept a stranded follow-up",
+          );
+          assert.equal(countMessages(boundary.snapshot(), "user", "too late after final drain"), 0);
+        } finally {
+          delete globals.wakeAtAgentEnd;
+          delete globals.wakeAtAgentStart;
+          delete globals.wakeAtAgentSettled;
+          subagentExtensions = false;
+        }
+      },
+    );
+
+    await t.test(
       "durable queued steering and running updates replay once after reopening a selected leaf",
       async () => {
         let releaseDone!: () => void;

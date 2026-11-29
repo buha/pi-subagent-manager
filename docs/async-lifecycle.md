@@ -15,6 +15,9 @@ flowchart TD
     Event["Progress, timeout, or settlement"] --> Recipient{"Recipient is /root?"}
     Recipient -->|Yes| Mailbox["Persist root mailbox notification"]
     Recipient -->|No| Parent["Deliver notification to lexical parent"]
+    Parent --> ParentWake{"Opt-in parent wake and parent still working?"}
+    ParentWake -->|Yes| Followup["Queue durable follow-up; no interrupting steer"]
+    ParentWake -->|No| Retained["Retain notification; do not auto-resume settled parent"]
     Parent --> Nested{"Settlement?"}
     Nested -->|Yes| Reconcile["Reevaluate root mailbox and scheduler"]
     Nested -->|No| Stop["No root scheduling change"]
@@ -106,7 +109,7 @@ sequenceDiagram
     S->>Main: Completion/continuation trigger for pending root results
 ```
 
-C's result is not copied into the root mailbox by this path. The main agent can inspect descendant output when needed. Delivery to a retained parent does not itself restart that parent.
+C's result is not copied into the root mailbox by this path. The main agent can inspect descendant output when needed. Delivery to a retained parent does not itself restart that parent. With `wakeParent: true`, a nested working parent receives a durable SDK follow-up at a safe turn boundary; `steer` is not used because it could interrupt its current turn. A parent that has already settled is never restarted by this flag. A parent can settle while detached descendants remain active, so state at delivery time is authoritative. Direct children use the root scheduler, including its normal wake/Final Recap coalescing.
 
 ## Timing: busy main, coalesced signals, and follow-up work
 

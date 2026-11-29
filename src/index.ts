@@ -506,7 +506,7 @@ export default function piSubagent(pi: ExtensionAPI): void {
               ? `Agent ${thread.path} completed. Final answer:\n${thread.output?.slice(0, 16000) ?? "(no text)"}${(thread.output?.length ?? 0) > 16000 ? "\n[Output truncated; use agent_output for more.]" : ""}`
               : `Agent ${thread.path} is ${thread.state}: ${thread.status}. ${thread.state === "paused" ? "No answer handback; send input to resume the same session." : "Session retained for further input."}`;
     try {
-      if (event.recipient === "/root" || (event.kind === "settled" && event.wakeRoot)) {
+      if (event.recipient === "/root") {
         const recap =
           !suspendingSummaries &&
           event.kind === "settled" &&
@@ -523,7 +523,7 @@ export default function piSubagent(pi: ExtensionAPI): void {
           trigger:
             !suspendingSummaries &&
             (event.kind === "timeout" ||
-              (event.kind === "settled" && (event.wakeRoot || (event.async && !recap)))),
+              (event.kind === "settled" && (event.wakeParent || (event.async && !recap)))),
           details: {
             mailboxId: randomUUID(),
             path: thread.path,
@@ -540,7 +540,16 @@ export default function piSubagent(pi: ExtensionAPI): void {
     }
     if (event.recipient !== "/root") {
       try {
-        void requireManager().deliver(event.recipient, message).catch(warnDelivery);
+        void requireManager()
+          .deliver(
+            event.recipient,
+            message,
+            !suspendingSummaries &&
+              limits.subagentMode !== "off" &&
+              event.kind === "settled" &&
+              event.wakeParent === true,
+          )
+          .catch(warnDelivery);
         // Global outstandingAsync includes nested descendants, so their last
         // settlement must unblock a root batch even when its parent has finished.
         if (event.kind === "settled") restoreRootMailbox(requireContext());

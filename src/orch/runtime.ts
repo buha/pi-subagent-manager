@@ -795,7 +795,17 @@ export function createDriverFactory(
       sessionManager.appendMessage(buildBootstrapMessage());
       emit("activity", BOOTSTRAP_MESSAGE);
     };
+    // agent_end is the low-level run drain, not necessarily SDK settlement: agent_end
+    // handlers may enqueue work for a fresh core run. Close admission when the SDK publishes
+    // that event after its extension handlers, and reopen on the next agent_start.
+    let acceptingFollowUps = true;
+    const continueAgent = session.agent.continue.bind(session.agent);
+    session.agent.continue = async () => {
+      acceptingFollowUps = true;
+      await continueAgent();
+    };
     const queueAccepted = async (kind: "steer" | "followUp", content: string) => {
+      if (kind === "followUp" && !acceptingFollowUps) return false;
       assertCurrentModelAuthorized();
       ensurePersistedSession();
       const accepted = mailbox.accept(kind, content);
@@ -803,6 +813,7 @@ export function createDriverFactory(
       if (kind === "followUp") session.agent.followUp(buildQueuedUserMessage(accepted));
       else session.agent.steer(buildQueuedUserMessage(accepted));
       mailbox.markEnqueued(accepted.id);
+      return true;
     };
     const resumePending = async () => {
       for (const accepted of mailbox.replayablePending()) {
@@ -890,6 +901,8 @@ export function createDriverFactory(
       session.messages.some((message) => message.role === "compactionSummary") ? 0 : inheritedCount,
     );
     const unsubscribe = session.subscribe((event) => {
+      if (event.type === "agent_start") acceptingFollowUps = true;
+      else if (event.type === "agent_end") acceptingFollowUps = false;
       transcript.accept(event);
       if (running && event.type === "message_end" && event.message.role === "assistant")
         promptResult.lastAssistant = event.message;
@@ -952,6 +965,7 @@ export function createDriverFactory(
         assertOpen();
         if (running) throw new Error("Subagent is already running; use steer instead");
         running = true;
+        acceptingFollowUps = true;
         aborted = false;
         promptResult.lastAssistant = undefined;
         finalOutput = "";
@@ -974,12 +988,17 @@ export function createDriverFactory(
           throw error;
         } finally {
           updateResolved();
+          acceptingFollowUps = false;
           running = false;
         }
       },
       async steer(message) {
         assertOpen();
         await queueAccepted("steer", message);
+      },
+      async followUp(message) {
+        assertOpen();
+        return queueAccepted("followUp", message);
       },
       snapshot() {
         return structuredClone(session.messages);

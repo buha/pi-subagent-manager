@@ -234,6 +234,7 @@ function fixture(extra: Partial<ManagerOptions> = {}) {
       driver: AgentDriver;
       finish: () => void;
       steering: string[];
+      followUps: string[];
       messages: AgentMessage[];
       runs: string[];
       disposed: boolean;
@@ -253,6 +254,7 @@ function fixture(extra: Partial<ManagerOptions> = {}) {
         driver: {} as AgentDriver,
         finish: () => finish(),
         steering: [] as string[],
+        followUps: [] as string[],
         messages: structuredClone(options.inherited),
         runs: [] as string[],
         disposed: false,
@@ -269,6 +271,9 @@ function fixture(extra: Partial<ManagerOptions> = {}) {
         steer: async (message) => {
           assert.ok(data.runs.length, "initial task must be prompted before steering");
           data.steering.push(message);
+        },
+        followUp: async (message) => {
+          data.followUps.push(message);
         },
         snapshot: () => data.messages,
         output: () => `answer: ${data.runs.at(-1)}`,
@@ -1100,7 +1105,7 @@ test("child diagnostics are attributed to lexical parents and exposed in agent_s
   }
 });
 
-test("wakeRoot belongs only to the addressed active run and preserves its recipient", async () => {
+test("wakeParent belongs only to the addressed active run and preserves its recipient", async () => {
   const { manager, drivers, events } = fixture();
   try {
     await manager.spawn("/root", { path: "parent", type: "worker", task: "work", wait: false });
@@ -1119,7 +1124,7 @@ test("wakeRoot belongs only to the addressed active run and preserves its recipi
       (event) => event.kind === "settled" && event.thread.path.endsWith("/child"),
     );
     assert.equal(first.length, 1);
-    assert.equal(first[0].kind === "settled" && first[0].wakeRoot, true);
+    assert.equal(first[0].kind === "settled" && first[0].wakeParent, true);
     assert.equal(first[0].kind === "settled" && first[0].recipient, "/root/parent");
     await manager.steer("/root/parent", "child", "resume");
     await tick();
@@ -1127,11 +1132,11 @@ test("wakeRoot belongs only to the addressed active run and preserves its recipi
     const settled = events.filter((event) => event.kind === "settled");
     const child = settled.filter((event) => event.thread.path.endsWith("/child"));
     assert.equal(child.length, 2);
-    assert.equal(child[1].kind === "settled" && child[1].wakeRoot, undefined);
+    assert.equal(child[1].kind === "settled" && child[1].wakeParent, undefined);
     assert.ok(
       settled.some(
         (event) =>
-          event.kind === "settled" && event.thread.path === "/root/parent" && event.wakeRoot,
+          event.kind === "settled" && event.thread.path === "/root/parent" && event.wakeParent,
       ),
     );
     const count = settled.length;
@@ -1140,6 +1145,86 @@ test("wakeRoot belongs only to the addressed active run and preserves its recipi
   } finally {
     await manager.shutdown();
   }
+});
+
+test("nested parent delivery uses follow-up only when requested and safely leaves busy work running", async () => {
+  const { manager, drivers } = fixture();
+  try {
+    await manager.spawn("/root", { path: "parent", type: "worker", task: "work", wait: false });
+    await tick();
+    const parent = drivers.get("/root/parent")!;
+    await manager.deliver("/root/parent", "ordinary child update");
+    assert.equal(parent.followUps.length, 0, "ordinary notifications never request a turn");
+    await manager.deliver("/root/parent", "child paused", true);
+    assert.equal(parent.runs.length, 1, "a busy parent is not raced or resumed as another run");
+    assert.equal(parent.followUps.length, 1, "the wake is queued as a safe follow-up");
+    assert.match(parent.followUps[0]!, /preceding subagent update/);
+  } finally {
+    await manager.shutdown();
+  }
+});
+
+test("nested wake revalidates parent run and stop intent after async update delivery", async () => {
+  for (const stale of ["paused", "stopped", "resumed"] as const) {
+    const { manager, drivers } = fixture();
+    try {
+      await manager.spawn("/root", { path: "parent", type: "worker", task: "work", wait: false });
+      await tick();
+      const parent = drivers.get("/root/parent")!;
+      let entered!: () => void;
+      let release!: () => void;
+      const updating = new Promise<void>((resolve) => (entered = resolve));
+      const gate = new Promise<void>((resolve) => (release = resolve));
+      parent.driver.sendUpdate = async () => {
+        entered();
+        await gate;
+      };
+      const delivery = manager.deliver("/root/parent", "child settled", true);
+      await updating;
+      if (stale === "paused") manager.pause("/root/parent", "Needs input");
+      if (stale === "stopped") await manager.stop("/root", "parent");
+      else parent.finish();
+      await manager.wait("/root", "parent");
+      if (stale === "resumed") {
+        await manager.steer("/root", "parent", "new run");
+        await tick();
+      }
+      release();
+      await delivery;
+      assert.equal(parent.followUps.length, 0, `${stale} parent must reject the stale child wake`);
+    } finally {
+      await manager.shutdown();
+    }
+  }
+});
+
+test("nested wake never resumes an already-settled parent", async () => {
+  for (const state of ["paused", "stopped", "completed"] as const) {
+    const { manager, drivers } = fixture();
+    try {
+      await manager.spawn("/root", { path: "parent", type: "worker", task: "work", wait: false });
+      await tick();
+      const parent = drivers.get("/root/parent")!;
+      if (state === "paused") manager.pause("/root/parent", "Need input");
+      else if (state === "stopped") {
+        const stopping = manager.stop("/root", "parent");
+        parent.finish();
+        await stopping;
+      } else parent.finish();
+      if (state === "paused") parent.finish();
+      if (state !== "stopped") await manager.wait("/root", "parent");
+      await manager.deliver("/root/parent", `child settled while parent was ${state}`, true);
+      await tick();
+      assert.equal(parent.runs.length, 1);
+    } finally {
+      await manager.shutdown();
+    }
+  }
+  const restored = fixture();
+  restored.manager.restore([saved("/root/parent", { state: "failed" })]);
+  await restored.manager.deliver("/root/parent", "child settled after failure", true);
+  assert.equal(restored.drivers.get("/root/parent")!.runs.length, 0);
+  await restored.manager.shutdown();
 });
 
 test("late stop completion cannot overwrite a resumed run", async () => {
