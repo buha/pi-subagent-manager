@@ -896,3 +896,86 @@ for (const foreground of [true, false]) {
     }
   }
 }
+
+test(
+  "explicit pause wake bypasses working siblings and preserves the later recap",
+  { timeout: 15000 },
+  async () => {
+    const paused = deferred<AssistantMessage>();
+    const sibling = deferred<AssistantMessage>();
+    let rootCalls = 0;
+    await withOfflineHarness(
+      {
+        agentFiles: { worker: worker.replace("[agent_update]", "[agent_update, agent_pause]") },
+        onRequest(request) {
+          if (request.path === "/root/worker-0") return paused.promise;
+          if (request.path === "/root/worker-1") return sibling.promise;
+          rootCalls++;
+          if (rootCalls === 1) return spawn(2);
+          return answer(`Root turn ${rootCalls}`);
+        },
+      },
+      async ({ cwd, open, close, errors }) => {
+        const session = await open(SessionManager.create(cwd));
+        try {
+          await session.prompt("Delegate");
+          paused.resolve(toolUse("pause", "agent_pause", { reason: "Need input", wakeRoot: true }));
+          await waitFor(
+            () => messages(session.sessionManager, WAKE).length === 1 && session.isIdle,
+            "pause wake",
+          );
+          assert.equal(rootCalls, 3);
+          assert.equal(messages(session.sessionManager, SUMMARY).length, 0);
+          sibling.resolve(answer("Sibling done"));
+          await waitFor(
+            () => messages(session.sessionManager, SUMMARY).length === 1 && session.isIdle,
+            "sibling recap",
+          );
+          assert.equal(rootCalls, 4);
+          await flushTimers();
+          assert.equal(messages(session.sessionManager, WAKE).length, 1);
+          assert.deepEqual(errors, []);
+        } finally {
+          sibling.resolve(answer("cleanup"));
+          await close(session);
+        }
+      },
+    );
+  },
+);
+
+test("explicit stop wake coalesces with an already ready recap", { timeout: 15000 }, async () => {
+  const child = deferred<AssistantMessage>();
+  let rootCalls = 0;
+  await withOfflineHarness(
+    {
+      agentFiles: { worker },
+      onRequest(request) {
+        if (request.path) return child.promise;
+        rootCalls++;
+        return rootCalls === 1 ? spawn() : answer(`Root turn ${rootCalls}`);
+      },
+    },
+    async ({ cwd, open, close, tool, requests, errors }) => {
+      const session = await open(SessionManager.create(cwd));
+      try {
+        await session.prompt("Delegate");
+        await waitFor(() => requests.some((request) => request.path !== null), "child started");
+        const stopping = tool(session, "agent_stop", { path: "worker-0", wakeRoot: true });
+        child.resolve(answer("cancelled"));
+        await stopping;
+        await waitFor(
+          () => messages(session.sessionManager, SUMMARY).length === 1 && session.isIdle,
+          "stop recap",
+        );
+        await flushTimers();
+        assert.equal(rootCalls, 3);
+        assert.equal(messages(session.sessionManager, WAKE).length, 0);
+        assert.deepEqual(errors, []);
+      } finally {
+        child.resolve(answer("cleanup"));
+        await close(session);
+      }
+    },
+  );
+});

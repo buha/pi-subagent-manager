@@ -47,6 +47,7 @@ interface Record {
   timeoutTimer?: ReturnType<typeof setTimeout>;
   pauseRequested: boolean;
   stopRequested: boolean;
+  wakeRootRequested?: boolean;
   observationRevision?: number;
   driverGeneration?: number;
   transcriptSource?: TranscriptSnapshot;
@@ -177,8 +178,8 @@ export class ThreadManager {
       steer: (path, message, timeoutMs) => this.steer(caller, path, message, timeoutMs),
       wait: (path, timeoutMs, signal) => this.wait(caller, path, timeoutMs, signal),
       update: (message) => this.update(caller, message),
-      pause: (reason) => this.pause(caller, reason),
-      stop: (path) => this.stop(caller, path),
+      pause: (reason, wakeRoot) => this.pause(caller, reason, wakeRoot),
+      stop: (path, wakeRoot) => this.stop(caller, path, wakeRoot),
     };
   }
   get(path: string, caller = "/root"): ThreadView {
@@ -497,23 +498,26 @@ export class ThreadManager {
     });
     return this.view(record);
   }
-  pause(caller: string, reason: string): ThreadView {
+  pause(caller: string, reason: string, wakeRoot = false): ThreadView {
     const record = this.record(caller);
     if (!active(record.view)) throw new Error("Only a working child may pause itself");
     record.pauseRequested = true;
+    if (wakeRoot) record.wakeRootRequested = true;
     record.view.status = reason.trim() || "Awaiting further input";
     delete record.view.summary;
     this.touch(record);
     // Remains running until the SDK settles. No interim final answer leaks through wait().
     return this.view(record);
   }
-  async stop(caller: string, path: string): Promise<ThreadView> {
+  async stop(caller: string, path: string, wakeRoot = false): Promise<ThreadView> {
     path = canonicalPath(path, caller);
     this.assertAccess(caller, path);
     const record = this.record(path);
     const targets = [...this.records.values()].filter(
       (item) => item === record || (isDescendant(item.view.path, path) && active(item.view)),
     );
+    if (wakeRoot && active(record.view)) record.wakeRootRequested = true;
+    const runs = new Map(targets.map((item) => [item, { id: item.runId, run: item.run }]));
     for (const item of targets) {
       item.stopRequested = true;
       item.startup.abort();
@@ -522,7 +526,8 @@ export class ThreadManager {
     await Promise.all(
       targets.map(async (item) => {
         if (item.driver) await item.driver.abort();
-        await item.run;
+        await runs.get(item)!.run;
+        if (item.runId !== runs.get(item)!.id) return;
         item.view.state = "stopped";
         item.view.status = "Stopped; session retained";
         delete item.view.output;
@@ -663,6 +668,7 @@ export class ThreadManager {
     this.freezeElapsed(record);
     record.pauseRequested = false;
     record.stopRequested = false;
+    record.wakeRootRequested = false;
     record.startup = new AbortController();
     record.view.state = "starting";
     record.view.status = "Starting";
@@ -724,6 +730,7 @@ export class ThreadManager {
             thread: this.view(record),
             recipient: record.view.parent ?? record.view.owner,
             async: record.async === true,
+            ...(record.wakeRootRequested ? { wakeRoot: true } : {}),
           });
       }
     });

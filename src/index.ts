@@ -506,11 +506,12 @@ export default function piSubagent(pi: ExtensionAPI): void {
               ? `Agent ${thread.path} completed. Final answer:\n${thread.output?.slice(0, 16000) ?? "(no text)"}${(thread.output?.length ?? 0) > 16000 ? "\n[Output truncated; use agent_output for more.]" : ""}`
               : `Agent ${thread.path} is ${thread.state}: ${thread.status}. ${thread.state === "paused" ? "No answer handback; send input to resume the same session." : "Session retained for further input."}`;
     try {
-      if (event.recipient === "/root") {
+      if (event.recipient === "/root" || (event.kind === "settled" && event.wakeRoot)) {
         const recap =
           !suspendingSummaries &&
           event.kind === "settled" &&
           event.async &&
+          event.recipient === "/root" &&
           ["completed", "failed", "stopped"].includes(thread.state);
         const notification: RootNotification = {
           rootSessionId: requireContext().sessionManager.getSessionId(),
@@ -521,7 +522,8 @@ export default function piSubagent(pi: ExtensionAPI): void {
           // Completion batching defers the turn until every outstanding async agent has reported.
           trigger:
             !suspendingSummaries &&
-            (event.kind === "timeout" || (event.kind === "settled" && event.async && !recap)),
+            (event.kind === "timeout" ||
+              (event.kind === "settled" && (event.wakeRoot || (event.async && !recap)))),
           details: {
             mailboxId: randomUUID(),
             path: thread.path,
@@ -532,14 +534,19 @@ export default function piSubagent(pi: ExtensionAPI): void {
         // The eventual transcript message carries its ID for branch-local recovery.
         pi.appendEntry(ROOT_MAILBOX_ENTRY, notification);
         restoreRootMailbox(requireContext());
-      } else {
+      }
+    } catch (error) {
+      warnDelivery(error);
+    }
+    if (event.recipient !== "/root") {
+      try {
         void requireManager().deliver(event.recipient, message).catch(warnDelivery);
         // Global outstandingAsync includes nested descendants, so their last
         // settlement must unblock a root batch even when its parent has finished.
         if (event.kind === "settled") restoreRootMailbox(requireContext());
+      } catch (error) {
+        warnDelivery(error);
       }
-    } catch (error) {
-      warnDelivery(error);
     }
   };
 
@@ -655,7 +662,8 @@ export default function piSubagent(pi: ExtensionAPI): void {
   syncTools();
   pi.on("before_agent_start", async (event, ctx) => {
     rootTask =
-      (typeof event.prompt === "string" && event.prompt.replace(/\s+/g, " ").trim().slice(0, 500)) ||
+      (typeof event.prompt === "string" &&
+        event.prompt.replace(/\s+/g, " ").trim().slice(0, 500)) ||
       "Main Pi session";
     // Re-verify on every turn: the Labs opt-in AND live checklist eligibility must both hold.
     const prompt = subagentPrompt(

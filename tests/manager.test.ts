@@ -1099,3 +1099,71 @@ test("child diagnostics are attributed to lexical parents and exposed in agent_s
     await manager.shutdown();
   }
 });
+
+test("wakeRoot belongs only to the addressed active run and preserves its recipient", async () => {
+  const { manager, drivers, events } = fixture();
+  try {
+    await manager.spawn("/root", { path: "parent", type: "worker", task: "work", wait: false });
+    await tick();
+    await manager.spawn("/root/parent", {
+      path: "child",
+      type: "worker",
+      task: "work",
+      wait: false,
+    });
+    await tick();
+    manager.pause("/root/parent/child", "blocked", true);
+    drivers.get("/root/parent/child")!.finish();
+    await manager.wait("/root", "/root/parent/child");
+    const first = events.filter(
+      (event) => event.kind === "settled" && event.thread.path.endsWith("/child"),
+    );
+    assert.equal(first.length, 1);
+    assert.equal(first[0].kind === "settled" && first[0].wakeRoot, true);
+    assert.equal(first[0].kind === "settled" && first[0].recipient, "/root/parent");
+    await manager.steer("/root/parent", "child", "resume");
+    await tick();
+    await manager.stop("/root", "parent", true);
+    const settled = events.filter((event) => event.kind === "settled");
+    const child = settled.filter((event) => event.thread.path.endsWith("/child"));
+    assert.equal(child.length, 2);
+    assert.equal(child[1].kind === "settled" && child[1].wakeRoot, undefined);
+    assert.ok(
+      settled.some(
+        (event) =>
+          event.kind === "settled" && event.thread.path === "/root/parent" && event.wakeRoot,
+      ),
+    );
+    const count = settled.length;
+    await manager.stop("/root", "parent", true);
+    assert.equal(events.filter((event) => event.kind === "settled").length, count);
+  } finally {
+    await manager.shutdown();
+  }
+});
+
+test("late stop completion cannot overwrite a resumed run", async () => {
+  const { manager, drivers } = fixture();
+  try {
+    await manager.spawn("/root", { path: "worker", type: "worker", task: "work", wait: false });
+    await tick();
+    const driver = drivers.get("/root/worker")!;
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    driver.driver.abort = async () => {
+      driver.finish();
+      await gate;
+    };
+    const stopping = manager.stop("/root", "worker", true);
+    await manager.wait("/root", "worker");
+    await manager.steer("/root", "worker", "new run");
+    await tick();
+    release();
+    await stopping;
+    assert.equal(manager.get("worker").state, "running");
+  } finally {
+    await manager.shutdown();
+  }
+});

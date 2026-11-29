@@ -43,6 +43,7 @@ Every state keeps the session. Any of them can be resumed with `agent_steer`.
 - `agent_update` reports progress without ending the task.
 - Pause takes effect at the turn boundary. Call it alone, not alongside other tools.
 - `agent_stop` cancels a thread and its working descendants. Resume a stopped ancestor before its descendants.
+- `agent_pause` and `agent_stop` accept optional `wakeRoot: true` to request a root turn when the addressed working run settles, even if siblings are still working. The usual lexical-parent notice and recap bookkeeping remain unchanged. The request is one-shot, does not cascade to stopped descendants, and has no effect when stopping an inactive thread. Off mode and session cancellation still suppress automatic turns.
 - Wait timeouts don't kill children.
 - Progress and completion notices don't force a parent turn; the parent sees them on its next turn.
 

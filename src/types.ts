@@ -230,8 +230,8 @@ export interface ThreadService {
   steer(path: string, message?: string, timeoutMs?: number): Promise<ThreadView>;
   wait(path: string, timeoutMs?: number, signal?: AbortSignal): Promise<ThreadView>;
   update(message: string): ThreadView;
-  pause(reason: string): ThreadView;
-  stop(path: string): Promise<ThreadView>;
+  pause(reason: string, wakeRoot?: boolean): ThreadView;
+  stop(path: string, wakeRoot?: boolean): Promise<ThreadView>;
 }
 export type DriverFactory = (options: DriverOptions) => Promise<AgentDriver>;
 export type ThreadEvent =
@@ -239,7 +239,7 @@ export type ThreadEvent =
   | { kind: "change"; thread: ThreadView }
   | { kind: "metrics"; thread: ThreadView }
   | { kind: "update"; thread: ThreadView; message: string; recipient: string }
-  | { kind: "settled"; thread: ThreadView; recipient: string; async: boolean }
+  | { kind: "settled"; thread: ThreadView; recipient: string; async: boolean; wakeRoot?: boolean }
   /** A spawn timeout elapsed while the child is still running. The child is NOT stopped. */
   | {
       kind: "timeout";

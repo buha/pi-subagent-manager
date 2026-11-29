@@ -149,22 +149,22 @@ export function agentTools(
     ),
     make(
       "agent_pause",
-      "Child-only: stop at this turn boundary WITHOUT returning a final answer. Keep the SAME session for user/parent input via agent_steer. To finish and hand back an answer instead, simply return your final assistant answer. Both states can be resumed.",
-      Type.Object({ reason: text }),
+      "Child-only: stop at this turn boundary WITHOUT returning a final answer. Keep the SAME session for user/parent input via agent_steer. To finish and hand back an answer instead, simply return your final assistant answer. Both states can be resumed. Set wakeRoot:true to request a root turn after settlement, even while other agents work.",
+      Type.Object({ reason: text, wakeRoot: Type.Optional(Type.Boolean()) }),
       (params) => ({
         ...result({
           path: caller,
           pauseRequested: true,
-          status: threads().pause(params.reason).status,
+          status: threads().pause(params.reason, params.wakeRoot).status,
         }),
         terminate: true,
       }),
     ),
     make(
       "agent_stop",
-      "Stop a descendant and its working children. Session history is retained; resume with agent_steer. This is cooperative cancellation, not sandbox process termination.",
-      Type.Object({ path }),
-      async (params) => result(compact(await threads().stop(params.path))),
+      "Stop a descendant and its working children. Session history is retained; resume with agent_steer. This is cooperative cancellation, not sandbox process termination. Set wakeRoot:true to request a root turn when the addressed working thread settles; descendants do not inherit it.",
+      Type.Object({ path, wakeRoot: Type.Optional(Type.Boolean()) }),
+      async (params) => result(compact(await threads().stop(params.path, params.wakeRoot))),
     ),
     make(
       "agent_output",
