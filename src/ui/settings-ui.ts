@@ -563,6 +563,12 @@ async function configureAgentsDialog(
             help: HOUSEKEEPING_HELP,
           },
           {
+            id: "forkHistorySummaries",
+            label: "[lab] Fork history summaries",
+            value: draft.forkHistorySummaries ? "On" : "Off",
+            help: "Experimental: forks inherit a bounded sequence of sampled one-line activity observations instead of the parent transcript; fresh agents are unchanged. History can have gaps, and missing history never falls back to the raw transcript.\nUses the selected housekeeping model independently of live labels, including additional background calls for the main agent. Forks only use cached lines and never wait for summarization. Off by default.",
+          },
+          {
             id: "nerdFontIcons",
             label: "[lab] Nerd Font icons",
             value: draft.nerdFontIcons ? "On" : "Off",
@@ -677,6 +683,8 @@ async function configureAgentsDialog(
         await configureFooterDisplay(ctx, draft, layers);
       } else if (action === "housekeeping") {
         await configureHousekeeping(ctx, draft, layers);
+      } else if (action === "forkHistorySummaries") {
+        draft.forkHistorySummaries = !draft.forkHistorySummaries;
       } else if (action === "nerdFontIcons") {
         draft.nerdFontIcons = !draft.nerdFontIcons;
       } else if (action === "loaderStyle") {

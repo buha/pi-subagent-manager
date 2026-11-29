@@ -1,5 +1,6 @@
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
 import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
+import type { HistoryCapsule, HistoryObservation } from "./orch/history.ts";
 
 export const THINKING_LEVELS = ["off", "minimal", "low", "medium", "high", "xhigh", "max"] as const;
 export type ThinkingLevel = (typeof THINKING_LEVELS)[number];
@@ -151,6 +152,10 @@ export interface AgentDriver {
   steer(message: string): Promise<void>;
   snapshot(): AgentMessage[];
   contextEntries?(): InheritedContextEntry[];
+  /** Branch-local sampled observations and the position at which a sample was taken. */
+  history?(): HistoryCapsule;
+  historyAnchor?(): string | null;
+  appendHistory?(observation: HistoryObservation, anchor?: string | null): boolean;
   observeTranscript?(listener: TranscriptListener): TranscriptObservation;
   output(): string;
   abort(): Promise<void>;
@@ -207,6 +212,8 @@ export interface SavedThread {
   /** Reserved threads may not have a transcript yet; preserve their initial context. */
   inherited?: AgentMessage[];
   inheritedContextEntries?: InheritedContextEntry[];
+  /** Inheritance policy frozen for a reservation awaiting its parent snapshot. */
+  compactHistory?: boolean;
 }
 export interface ThreadService {
   list(): ThreadView[];
@@ -250,11 +257,17 @@ export interface ThreadActivity {
   run: number;
   /** Oldest to newest, bounded. */
   recent: readonly string[];
+  /** Session branch position and time when this activity sample was taken. */
+  anchor?: string | null;
+  at?: number;
 }
 export interface ManagerOptions {
   createDriver: DriverFactory;
   rootSnapshot(): AgentMessage[];
   rootContextEntries?(): InheritedContextEntry[];
+  rootHistory?(): HistoryCapsule;
+  forkHistorySummaries?: boolean;
+  housekeepingEnabled?: boolean;
   getType(name: string): AgentType;
   toolsFor(path: string): ToolDefinition[];
   onEvent?(event: ThreadEvent): void;

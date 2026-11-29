@@ -276,6 +276,52 @@ test("isolated real SDK driver without credentials", async (t) => {
       setRootModel("runtime-test/model/with/slashes");
     };
 
+    await t.test("history is branch-local, persists once, and rejects stale anchors", async () => {
+      const capsule = {
+        version: 1,
+        observations: [{ path: "/root", run: 1, at: 1, text: "Inspecting project" }],
+        omitted: 0,
+      };
+      const checkpoints: Extract<DriverEvent, { kind: "checkpoint" }>[] = [];
+      const driver = await create(
+        options({
+          path: "/root/history",
+          inheritedContextEntries: [{ customType: "subagent-history-capsule", data: capsule }],
+          onEvent: (event) => {
+            if (event.kind === "checkpoint") checkpoints.push(event);
+          },
+        }),
+      );
+      const anchor = driver.historyAnchor!();
+      const observation = { path: "/root/history", run: 1, at: 2, text: "Editing files" };
+      checkpoints.length = 0;
+      assert.equal(driver.appendHistory!(observation, "not-on-this-branch"), false);
+      assert.equal(driver.appendHistory!(observation, anchor), true);
+      assert.equal(checkpoints.length, 1);
+      assert.equal(checkpoints[0]!.sessionLeafId, driver.sessionLeafId);
+      assert.notEqual(checkpoints[0]!.sessionLeafId, anchor);
+      assert.equal(driver.appendHistory!(observation, anchor), true);
+      assert.equal(checkpoints.length, 1, "deduplicated observations must not checkpoint");
+      assert.deepEqual(driver.history!().observations, [...capsule.observations, observation]);
+      const file = driver.sessionFile!;
+      const leaf = checkpoints[0]!.sessionLeafId;
+      await driver.dispose();
+      const resumed = await create(
+        options({ path: "/root/history", sessionFile: file, sessionLeafId: leaf }),
+      );
+      assert.deepEqual(resumed.history!().observations, [...capsule.observations, observation]);
+      const stored = SessionManager.open(
+        file,
+        ctx.sessionManager.getSessionDir(),
+        ctx.cwd,
+      ).getBranch();
+      assert.equal(
+        stored.filter((entry) => entry.type === "custom" && entry.customType === "subagent-history")
+          .length,
+        1,
+      );
+    });
+
     await t.test("prune metadata is present at session_start and remains child-local", async () => {
       const extensionDir = path.join(directory, "extensions");
       await mkdir(extensionDir);
@@ -1233,7 +1279,10 @@ test("isolated real SDK driver without credentials", async (t) => {
         const messages = requests.at(-1)!.messages;
         const parentTask = messages.findIndex((msg) => messageText(msg) === "parent task");
         const childTask = messages.findIndex((msg) => messageText(msg) === "task");
-        assert.ok(parentTask >= 0 && childTask > parentTask, "child task follows inherited history");
+        assert.ok(
+          parentTask >= 0 && childTask > parentTask,
+          "child task follows inherited history",
+        );
         assert.equal(countMessages(driver.snapshot(), "custom", "Inherited extension context"), 1);
         assert.ok(
           driver

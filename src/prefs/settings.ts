@@ -72,6 +72,8 @@ export interface ManagerSettings {
   checklistIntegration: boolean;
   /** [labs] One-line agent work summaries written by the housekeeping model. */
   housekeepingEnabled: boolean;
+  /** [labs] Replace inherited fork transcripts with sampled housekeeping observations. */
+  forkHistorySummaries: boolean;
   /** `provider/model-id` of the housekeeping model; empty means none selected. */
   housekeepingModel: string;
   maxLevels: number;
@@ -97,6 +99,7 @@ export const DEFAULT_MANAGER_SETTINGS: ManagerSettings = {
   subagentExtensions: false,
   checklistIntegration: false,
   housekeepingEnabled: false,
+  forkHistorySummaries: false,
   housekeepingModel: "",
 };
 
@@ -122,6 +125,7 @@ const KEYS = [
   "subagentExtensions",
   "checklistIntegration",
   "housekeepingEnabled",
+  "forkHistorySummaries",
   "housekeepingModel",
 ] as const;
 const MAX_LEVELS = 32;
@@ -175,7 +179,8 @@ function requirement(key: (typeof KEYS)[number]): string {
     key === "nerdFontIcons" ||
     key === "finalRecap" ||
     key === "checklistIntegration" ||
-    key === "housekeepingEnabled"
+    key === "housekeepingEnabled" ||
+    key === "forkHistorySummaries"
   )
     return `${key} must be a boolean`;
   if (key === "housekeepingModel") return "housekeepingModel must be empty or provider/model-id";
@@ -224,7 +229,8 @@ function parseSettings(content: string): Partial<ManagerSettings> {
       key === "nerdFontIcons" ||
       key === "finalRecap" ||
       key === "checklistIntegration" ||
-      key === "housekeepingEnabled"
+      key === "housekeepingEnabled" ||
+      key === "forkHistorySummaries"
     ) {
       if (typeof value !== "boolean") throw new Error(requirement(key));
       layer[key] = value;

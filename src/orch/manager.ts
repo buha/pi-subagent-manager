@@ -10,6 +10,7 @@ import type {
   SavedThreadView,
   ThreadService,
   ThreadEvent,
+  ThreadActivity,
   ThreadView,
   TranscriptListener,
   TranscriptObservation,
@@ -18,6 +19,7 @@ import type {
 import { immutableTranscriptValue } from "./transcript.ts";
 import { canonicalPath, inheritContext, isDescendant, parentPath } from "./paths.ts";
 import { DEFAULT_MANAGER_SETTINGS, type ManagerSettings } from "../prefs/settings.ts";
+import { HISTORY_CAPSULE_ENTRY, historyMessage, type HistoryCapsule } from "./history.ts";
 
 interface Record {
   view: ThreadView;
@@ -26,6 +28,8 @@ interface Record {
   inheritedContextEntries: InheritedContextEntry[];
   contextReady?: Promise<void>;
   contextPending?: boolean;
+  /** Freeze inheritance policy at reservation, including while a restored parent opens. */
+  compactHistory?: boolean;
   startup: AbortController;
   driver?: AgentDriver;
   initializing?: Promise<AgentDriver>;
@@ -233,6 +237,7 @@ export class ThreadManager {
       return {
         view,
         definition: structuredClone(record.definition),
+        ...(record.contextPending ? { compactHistory: record.compactHistory === true } : {}),
         ...(!view.sessionFile && !record.contextPending
           ? {
               inherited: structuredClone(record.inherited),
@@ -282,6 +287,7 @@ export class ThreadManager {
         inheritedContextEntries: structuredClone(item.inheritedContextEntries ?? []),
         // A reservation saved before its lexical parent opened has no snapshot yet.
         contextPending: !view.sessionFile && item.inherited === undefined && view.parent !== null,
+        compactHistory: item.compactHistory === true,
         startup: new AbortController(),
         ...(Object.prototype.hasOwnProperty.call(savedView, "sessionLeafId")
           ? { sessionLeafId }
@@ -337,17 +343,26 @@ export class ThreadManager {
     const parentRecord = parent && parent !== "/root" ? this.record(parent) : undefined;
     this.assertStartableAncestors(path);
     // Reservation is synchronous: subtree cancellation sees children even during lazy parent reopen.
-    const inherited =
-      parent === "/root"
-        ? inheritContext(this.options.rootSnapshot())
+    const compactHistory = !!parent && this.options.forkHistorySummaries === true;
+    const snapshot = compactHistory
+      ? parent === "/root"
+        ? this.historyContext(parent, this.options.rootHistory?.())
         : parentRecord?.driver
-          ? inheritContext(parentRecord.driver.snapshot())
-          : [];
-    const inheritedContextEntries = structuredClone(
-      parent === "/root"
-        ? (this.options.rootContextEntries?.() ?? [])
-        : (parentRecord?.driver?.contextEntries?.() ?? []),
-    );
+          ? this.historyContext(parent!, parentRecord.driver.history?.())
+          : { inherited: [], inheritedContextEntries: [] }
+      : {
+          inherited:
+            parent === "/root"
+              ? inheritContext(this.options.rootSnapshot())
+              : parentRecord?.driver
+                ? inheritContext(parentRecord.driver.snapshot())
+                : [],
+          inheritedContextEntries: structuredClone(
+            parent === "/root"
+              ? (this.options.rootContextEntries?.() ?? [])
+              : (parentRecord?.driver?.contextEntries?.() ?? []),
+          ),
+        };
     const now = Date.now();
     const record: Record = {
       view: {
@@ -368,8 +383,8 @@ export class ThreadManager {
         outputTokens: 0,
       },
       definition: type,
-      inherited,
-      inheritedContextEntries,
+      ...snapshot,
+      compactHistory,
       contextPending: !!(parentRecord && !parentRecord.driver),
       startup: new AbortController(),
       pauseRequested: false,
@@ -884,13 +899,15 @@ export class ThreadManager {
         task: record.view.task,
         run: record.runId ?? 0,
         recent: [...recent],
+        anchor: record.driver?.historyAnchor?.(),
+        at: Date.now(),
       });
     } catch {
       /* Optional labs feature: never interrupt a runner. */
     }
   }
   /** [labs] Apply a generated one-line summary; false when stale (run changed, settled, paused or gone). */
-  setSummary(path: string, run: number, summary: string): boolean {
+  setSummary(path: string, run: number, summary: string, sampled?: ThreadActivity): boolean {
     const record = this.records.get(path);
     const text = summary.replace(/\s+/g, " ").trim();
     if (
@@ -903,7 +920,17 @@ export class ThreadManager {
       record.stopRequested
     )
       return false;
-    if (record.view.summary === text) return true;
+    if (this.options.forkHistorySummaries && sampled?.path === path && sampled.run === run) {
+      try {
+        record.driver?.appendHistory?.(
+          { path, run, at: sampled.at ?? Date.now(), text },
+          sampled.anchor,
+        );
+      } catch {
+        // A failed journal append must not interrupt an agent or its live status.
+      }
+    }
+    if (this.options.housekeepingEnabled === false || record.view.summary === text) return true;
     record.view.summary = text;
     // Display-only: a metrics event refreshes UI without rewriting persisted registry/cost state.
     if (!this.disposed) this.emit({ kind: "metrics", thread: this.view(record) });
@@ -991,12 +1018,32 @@ export class ThreadManager {
     record.view.elapsedMs = (record.view.elapsedMs ?? 0) + Math.max(0, Date.now() - startedAt);
     delete record.view.startedAt;
   }
+  private historyContext(
+    parent: string,
+    history?: HistoryCapsule,
+  ): {
+    inherited: AgentMessage[];
+    inheritedContextEntries: InheritedContextEntry[];
+  } {
+    const capsule: HistoryCapsule = structuredClone(
+      history ?? { version: 1, observations: [], omitted: 0 },
+    );
+    return {
+      inherited: [historyMessage(capsule, parent)],
+      inheritedContextEntries: [{ customType: HISTORY_CAPSULE_ENTRY, data: capsule }],
+    };
+  }
+
   private prepareInheritedContext(record: Record, readOnly = false): Promise<void> | undefined {
     if (!record.contextPending) return record.contextReady;
     if (record.contextReady) return record.contextReady;
     if (!record.view.parent || record.view.parent === "/root") {
-      record.inherited = inheritContext(this.options.rootSnapshot());
-      record.inheritedContextEntries = structuredClone(this.options.rootContextEntries?.() ?? []);
+      if (record.compactHistory) {
+        Object.assign(record, this.historyContext("/root", this.options.rootHistory?.()));
+      } else {
+        record.inherited = inheritContext(this.options.rootSnapshot());
+        record.inheritedContextEntries = structuredClone(this.options.rootContextEntries?.() ?? []);
+      }
       record.contextPending = false;
       return undefined;
     }
@@ -1004,8 +1051,12 @@ export class ThreadManager {
     let ready!: Promise<void>;
     ready = this.ensureDriver(parentRecord, readOnly)
       .then((driver) => {
-        record.inherited = inheritContext(driver.snapshot());
-        record.inheritedContextEntries = structuredClone(driver.contextEntries?.() ?? []);
+        if (record.compactHistory) {
+          Object.assign(record, this.historyContext(record.view.parent!, driver.history?.()));
+        } else {
+          record.inherited = inheritContext(driver.snapshot());
+          record.inheritedContextEntries = structuredClone(driver.contextEntries?.() ?? []);
+        }
         record.contextPending = false;
         if (record.contextReady === ready) record.contextReady = undefined;
         this.touch(record);

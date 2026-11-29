@@ -15,11 +15,12 @@ import {
 } from "./prefs/agent-import.ts";
 import { ThreadManager } from "./orch/manager.ts";
 import { inheritedContextEntries } from "./orch/context-entries.ts";
+import { HISTORY_ENTRY, readHistory } from "./orch/history.ts";
 import { loadManagerSettings } from "./prefs/settings.ts";
 import { configureAgents } from "./ui/settings-ui.ts";
 import { AgentNavigationController } from "./ui/status-ui.ts";
 import { AgentNavigationEditor } from "./ui/agent-navigation-editor.ts";
-import { createDriverFactory } from "./orch/runtime.ts";
+import { createDriverFactory, toolArgumentSnippet } from "./orch/runtime.ts";
 import {
   createHousekeepingCompleter,
   HousekeepingSummarizer,
@@ -31,7 +32,7 @@ import { ChecklistMetaMirror, checklistStatus } from "./orch/checklist-integrati
 import { agentTools } from "./orch/tools.ts";
 import { agentStartupList, editAgentTypes, updateWidget } from "./ui/ui.ts";
 import { canOpenDialog, dialogMenu } from "./ui/dialog.ts";
-import type { ThreadEvent, ThreadView } from "./types.ts";
+import type { ThreadActivity, ThreadEvent, ThreadView } from "./types.ts";
 import { COST_ENTRY, CostLedger } from "./orch/cost-ledger.ts";
 import { readRegistry, RegistryWriter } from "./orch/registry.ts";
 import { CostFooterController } from "./ui/cost-footer.ts";
@@ -91,7 +92,7 @@ export default function piSubagent(pi: ExtensionAPI): void {
   const housekeeping = new HousekeepingSummarizer({
     isEnabled: () =>
       limits.subagentMode !== "off" &&
-      limits.housekeepingEnabled &&
+      (limits.housekeepingEnabled || limits.forkHistorySummaries) &&
       limits.housekeepingModel !== "" &&
       context !== undefined &&
       resolveHousekeepingModel(context, limits.housekeepingModel) !== undefined,
@@ -100,7 +101,18 @@ export default function piSubagent(pi: ExtensionAPI): void {
       () => limits.housekeepingModel,
       refreshCostFooter,
     ),
-    apply: (path, run, summary) => manager?.setSummary(path, run, summary) ?? false,
+    apply: (path, run, summary, activity) => {
+      if (path !== "/root") return manager?.setSummary(path, run, summary, activity) ?? false;
+      if (!limits.forkHistorySummaries || !rootActive || run !== rootRun || !context) return false;
+      const branch = context.sessionManager.getBranch();
+      if (activity.anchor != null && !branch.some((entry) => entry.id === activity.anchor))
+        return false;
+      const history = readHistory(branch);
+      const previous = history.observations.at(-1);
+      if (previous?.path === path && previous.run === run && previous.text === summary) return true;
+      pi.appendEntry(HISTORY_ENTRY, { path, run, at: activity.at ?? Date.now(), text: summary });
+      return true;
+    },
     clear: (path, run) => void manager?.clearSummary(path, run),
     onFailure: (message) =>
       context?.ui.notify(
@@ -111,7 +123,7 @@ export default function piSubagent(pi: ExtensionAPI): void {
   let housekeepingKey = "";
   /** Settings changed: drop in-flight work and stale summaries so the new choice starts clean. */
   const syncHousekeeping = () => {
-    const key = `${limits.subagentMode === "off"}|${limits.housekeepingEnabled}|${limits.housekeepingModel}`;
+    const key = `${limits.subagentMode === "off"}|${limits.housekeepingEnabled}|${limits.forkHistorySummaries}|${limits.housekeepingModel}`;
     if (key === housekeepingKey) return;
     housekeepingKey = key;
     housekeeping.cancelAll();
@@ -133,6 +145,25 @@ export default function piSubagent(pi: ExtensionAPI): void {
     checklistStatus(pi, checklistMirror, ctx);
   let generation = 0;
   let rootTurnEnded = false;
+  let rootActive = false;
+  let rootRun = 0;
+  let rootTask = "Main Pi session";
+  let rootActivity: string[] = [];
+  const recordRootActivity = (ctx: ExtensionContext, line: string) => {
+    if (!rootActive || !limits.forkHistorySummaries) return;
+    rootActivity.push(line.slice(0, 600));
+    if (rootActivity.length > 12) rootActivity.shift();
+    const activity: ThreadActivity = {
+      path: "/root",
+      type: "main",
+      task: rootTask,
+      run: rootRun,
+      recent: [...rootActivity],
+      anchor: ctx.sessionManager.getLeafId(),
+      at: Date.now(),
+    };
+    housekeeping.notify(activity);
+  };
   const hiddenWidgetThreads = new Set<string>();
   let widgetCollapsed = false;
   let rootTurnRunning = false;
@@ -571,6 +602,10 @@ export default function piSubagent(pi: ExtensionAPI): void {
       );
   };
   pi.on("agent_start", async (_event, ctx) => {
+    rootActive = true;
+    rootRun++;
+    rootActivity = [];
+    recordRootActivity(ctx, `User: ${rootTask}`);
     // A new task must not resurrect the previous task's settled agents. Automatic
     // final-recap turns still belong to that task and keep its results visible.
     if (manager && !rootTurnRunning) {
@@ -583,6 +618,8 @@ export default function piSubagent(pi: ExtensionAPI): void {
     if (manager) refreshWidget(ctx);
   });
   pi.on("agent_end", async (_event, ctx) => {
+    rootActive = false;
+    housekeeping.settle("/root");
     rootTurnEnded = true;
     if (manager) refreshWidget(ctx);
     refreshCostFooter(ctx);
@@ -595,14 +632,39 @@ export default function piSubagent(pi: ExtensionAPI): void {
   // The footer normally refreshes when subagents report metrics or when a root turn ends.
   // Without any subagents running there are no metric events, so refresh on main-session
   // turn boundaries to keep the ongoing total accurate.
-  pi.on("message_end", async (_event, ctx) => {
+  pi.on("message_end", async (event, ctx) => {
+    if (event.message.role === "user") {
+      const content = event.message.content;
+      const text =
+        typeof content === "string"
+          ? content
+          : content
+              .filter((part) => part.type === "text")
+              .map((part) => part.text)
+              .join(" ");
+      if (text.trim()) recordRootActivity(ctx, `User: ${text}`);
+    } else if (event.message.role === "assistant") {
+      const text = event.message.content
+        .filter((part) => part.type === "text")
+        .map((part) => part.text)
+        .join(" ");
+      if (text.trim()) recordRootActivity(ctx, `Assistant: ${text}`);
+    }
     refreshCostFooter(ctx);
   });
-  pi.on("tool_execution_end", async (_event, ctx) => {
+  pi.on("tool_execution_start", async (event, ctx) => {
+    const detail = toolArgumentSnippet(event.args);
+    recordRootActivity(ctx, `Tool: ${event.toolName}${detail ? ` ${detail}` : ""}`);
+  });
+  pi.on("tool_execution_end", async (event, ctx) => {
+    recordRootActivity(ctx, `Tool ${event.toolName}: ${event.isError ? "failed" : "finished"}`);
     refreshCostFooter(ctx);
   });
   syncTools();
   pi.on("before_agent_start", async (event, ctx) => {
+    rootTask =
+      (typeof event.prompt === "string" && event.prompt.replace(/\s+/g, " ").trim().slice(0, 500)) ||
+      "Main Pi session";
     // Re-verify on every turn: the Labs opt-in AND live checklist eligibility must both hold.
     const prompt = subagentPrompt(
       limits,
@@ -634,6 +696,9 @@ export default function piSubagent(pi: ExtensionAPI): void {
   ) => {
     cancelSummary();
     housekeeping.cancelAll();
+    rootActive = false;
+    rootTask = "Main Pi session";
+    rootActivity = [];
     const token = ++generation;
     closeNavigation(installEditor);
     navigation = new AgentNavigationController(returnToWidget);
@@ -666,6 +731,7 @@ export default function piSubagent(pi: ExtensionAPI): void {
       rootSnapshot: () => buildSessionContext(requireContext().sessionManager.getBranch()).messages,
       rootContextEntries: () =>
         inheritedContextEntries(requireContext().sessionManager.getBranch()),
+      rootHistory: () => readHistory(requireContext().sessionManager.getBranch()),
       getType: (name) => store.get(name),
       toolsFor,
       onEventError: (error, event) => {

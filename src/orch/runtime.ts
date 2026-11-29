@@ -32,6 +32,7 @@ import { delegationGuidance } from "./prompt.ts";
 import { discoverSubagentExtensions, selectSubagentExtensions } from "./extensions.ts";
 import type { InheritedToolSource } from "./inherited-tools.ts";
 import { inheritedContextEntries } from "./context-entries.ts";
+import { HISTORY_ENTRY, readHistory } from "./history.ts";
 import type {
   ModelSelectionMode,
   SubagentExtensionSelection,
@@ -985,6 +986,28 @@ export function createDriverFactory(
       },
       contextEntries() {
         return inheritedContextEntries(sessionManager.getBranch());
+      },
+      history() {
+        return readHistory(sessionManager.getBranch());
+      },
+      historyAnchor() {
+        return sessionManager.getLeafId();
+      },
+      appendHistory(observation, anchor) {
+        const branch = sessionManager.getBranch();
+        // A completion from an abandoned branch must never leak into the current one.
+        if (!anchor || !branch.some((entry) => entry.id === anchor)) return false;
+        const last = readHistory(branch).observations.at(-1);
+        if (
+          last &&
+          last.path === observation.path &&
+          last.run === observation.run &&
+          last.text === observation.text
+        )
+          return true;
+        sessionManager.appendCustomEntry(HISTORY_ENTRY, observation);
+        emitCheckpoint();
+        return true;
       },
       observeTranscript(listener) {
         assertOpen();

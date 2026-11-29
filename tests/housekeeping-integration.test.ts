@@ -299,3 +299,154 @@ test(
     );
   },
 );
+
+test(
+  "root background history is cached for forks without waiting or copying raw conversation",
+  { timeout: 30000 },
+  async () => {
+    let releaseRoot!: (message: AssistantMessage) => void;
+    const rootResponse = new Promise<AssistantMessage>((resolve) => {
+      releaseRoot = resolve;
+    });
+    await withOfflineHarness(
+      {
+        agentFiles: { worker },
+        managerSettings: {
+          forkHistorySummaries: true,
+          housekeepingEnabled: false,
+          housekeepingModel: "integration-test/offline-alt",
+        },
+        onRequest(request) {
+          if (isHousekeeping(request))
+            return { ...answer("Investigating the project"), model: "offline-alt" };
+          if (request.path) return answer("Done");
+          return rootResponse;
+        },
+      },
+      async ({ cwd, errors, open, tool, requests }) => {
+        const session = await open(SessionManager.create(cwd));
+        const running = session.prompt("Investigate secret-raw-conversation-marker");
+        try {
+          await waitFor(
+            () =>
+              session.sessionManager
+                .getBranch()
+                .some(
+                  (entry) => entry.type === "custom" && entry.customType === "subagent-history",
+                ),
+            "root cached history",
+          );
+          const calls = requests.filter(isHousekeeping).length;
+          assert.match(
+            requests.filter(isHousekeeping)[0]!.messagesText,
+            /Investigate secret-raw-conversation-marker/,
+          );
+          await tool(session, "agent_spawn", {
+            path: "/root/reader",
+            type: "worker",
+            task: "Inspect the project",
+            wait: false,
+          });
+          await waitFor(
+            () => requests.some((request) => request.path === "/root/reader"),
+            "fork request",
+          );
+          const fork = requests.find((request) => request.path === "/root/reader")!;
+          assert.match(fork.messagesText, /Investigating the project/);
+          assert.doesNotMatch(fork.messagesText, /secret-raw-conversation-marker/);
+          assert.match(fork.messagesText, /Inspect the project/);
+          assert.equal(
+            requests.filter(isHousekeeping).length,
+            calls,
+            "fork itself does not start housekeeping",
+          );
+          assert.deepEqual(errors, []);
+        } finally {
+          releaseRoot(answer("Finished"));
+          await running;
+        }
+      },
+    );
+  },
+);
+
+test(
+  "a fork with no cached observations starts immediately with an explicit gap",
+  { timeout: 15000 },
+  async () => {
+    await withOfflineHarness(
+      {
+        agentFiles: { worker },
+        managerSettings: { forkHistorySummaries: true },
+        onRequest(request) {
+          return answer(request.path ? "Done" : "Root");
+        },
+      },
+      async ({ cwd, errors, open, tool, requests }) => {
+        const session = await open(SessionManager.create(cwd));
+        await tool(session, "agent_spawn", {
+          path: "/root/empty",
+          type: "worker",
+          task: "Work independently",
+          wait: false,
+        });
+        await waitFor(
+          () => requests.some((request) => request.path === "/root/empty"),
+          "empty-history fork",
+        );
+        const request = requests.find((request) => request.path === "/root/empty")!;
+        assert.match(request.messagesText, /No cached historical summary available/);
+        assert.equal(requests.filter(isHousekeeping).length, 0);
+        assert.deepEqual(errors, []);
+      },
+    );
+  },
+);
+
+test(
+  "late root housekeeping responses after settlement are not persisted",
+  { timeout: 15000 },
+  async () => {
+    let releaseRoot!: (message: AssistantMessage) => void;
+    let releaseSummary!: (message: AssistantMessage) => void;
+    const rootResponse = new Promise<AssistantMessage>((resolve) => {
+      releaseRoot = resolve;
+    });
+    const summaryResponse = new Promise<AssistantMessage>((resolve) => {
+      releaseSummary = resolve;
+    });
+    await withOfflineHarness(
+      {
+        agentFiles: { worker },
+        managerSettings: {
+          forkHistorySummaries: true,
+          housekeepingModel: "integration-test/offline-alt",
+        },
+        onRequest(request) {
+          return isHousekeeping(request) ? summaryResponse : rootResponse;
+        },
+      },
+      async ({ cwd, open, requests }) => {
+        const session = await open(SessionManager.create(cwd));
+        const running = session.prompt("A task that settles first");
+        try {
+          await waitFor(() => requests.some(isHousekeeping), "in-flight root summary");
+          releaseRoot(answer("Done"));
+          await running;
+          releaseSummary({ ...answer("Stale summary"), model: "offline-alt" });
+          await new Promise((resolve) => setTimeout(resolve, 100));
+          assert.equal(
+            session.sessionManager
+              .getBranch()
+              .some((entry) => entry.type === "custom" && entry.customType === "subagent-history"),
+            false,
+          );
+        } finally {
+          releaseRoot(answer("Done"));
+          releaseSummary({ ...answer("Stale summary"), model: "offline-alt" });
+          await running;
+        }
+      },
+    );
+  },
+);

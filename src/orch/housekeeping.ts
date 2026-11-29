@@ -30,7 +30,7 @@ export interface HousekeepingOptions {
   /** Live gate: the labs toggle is on and a model is selected. Checked before every call. */
   isEnabled(): boolean;
   /** Apply a summary; returns false when the target run is stale. */
-  apply(path: string, run: number, summary: string): boolean;
+  apply(path: string, run: number, summary: string, activity: ThreadActivity): boolean;
   /**
    * Drop the displayed summary for a run: a refresh failed, timed out, returned nothing usable,
    * or the feature became unavailable. Must be a no-op when none is shown.
@@ -245,7 +245,7 @@ export class HousekeepingSummarizer {
         return;
       }
       state.failures = 0;
-      if (this.options.apply(path, activity.run, summary)) state.lastSummary = summary;
+      if (this.options.apply(path, activity.run, summary, activity)) state.lastSummary = summary;
     } catch (error) {
       // Dropped (settled, new run, disabled) is not a provider failure; a timeout is.
       if (this.states.get(path) !== state) return;

@@ -1597,3 +1597,18 @@ test("[lab] Checklist integration status errors fail closed and defaults restore
   });
   assert.equal(defaults.loaded.settings.checklistIntegration, false);
 });
+
+test("[lab] Fork history toggles independently and persists", async (t) => {
+  const enabled = await run(t, ["forkHistorySummaries", "save"]);
+  const field = enabled.menus[0]!.rows.find((row) => row.id === "forkHistorySummaries")!;
+  assert.equal(field.label, "[lab] Fork history summaries");
+  assert.equal(field.value, "Off");
+  assert.match(field.help!, /additional background calls/);
+  assert.equal(enabled.value(1, "forkHistorySummaries"), "On");
+  assert.equal(enabled.loaded.settings.forkHistorySummaries, true);
+  assert.equal(enabled.loaded.settings.housekeepingEnabled, false);
+  assert.equal(JSON.parse(readFileSync(enabled.userFile, "utf8")).forkHistorySummaries, true);
+  const cancelled = await run(t, ["forkHistorySummaries", "cancel"]);
+  assert.equal(cancelled.applied, 0);
+  assert.equal(existsSync(cancelled.userFile), false);
+});

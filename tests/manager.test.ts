@@ -2,6 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
 import { ThreadManager } from "../src/orch/manager.ts";
+import { DEFAULT_MANAGER_SETTINGS } from "../src/prefs/settings.ts";
 import { TranscriptChannel } from "../src/orch/transcript.ts";
 import type {
   AgentDriver,
@@ -64,6 +65,102 @@ test("pruner metadata follows the lexical snapshot and is isolated across descen
     });
     await tick();
     assert.deepEqual(drivers.get("/independent")!.options.inheritedContextEntries, []);
+  } finally {
+    await manager.shutdown();
+  }
+});
+
+test("compact forks use frozen lexical journals, never transcript or prune metadata", async () => {
+  const rootHistory = {
+    version: 1 as const,
+    observations: [{ path: "/root", run: 1, at: 1, text: "Reading files" }],
+    omitted: 0,
+  };
+  const { manager, drivers } = fixture({
+    forkHistorySummaries: true,
+    rootHistory: () => rootHistory,
+    rootContextEntries: () => [{ customType: "context-prune-index", data: "secret" }],
+  });
+  try {
+    await manager.spawn("/root", {
+      path: "/root/parent",
+      type: "worker",
+      task: "work",
+      wait: false,
+    });
+    rootHistory.observations.push({ path: "/root", run: 1, at: 2, text: "Later work" });
+    await tick();
+    const parent = drivers.get("/root/parent")!;
+    assert.equal(parent.options.inherited.length, 1);
+    assert.match(JSON.stringify(parent.options.inherited), /Reading files/);
+    assert.doesNotMatch(JSON.stringify(parent.options.inherited), /root context|Later work/);
+    assert.deepEqual(
+      parent.options.inheritedContextEntries?.map((entry) => entry.customType),
+      ["subagent-history-capsule"],
+    );
+    const inherited = parent.options.inheritedContextEntries![0]!.data as typeof rootHistory;
+    parent.driver.history = () => ({
+      ...inherited,
+      observations: [
+        ...inherited.observations,
+        { path: "/root/parent", run: 1, at: 3, text: "Editing files" },
+      ],
+    });
+    parent.messages.push(user("raw parent secret"));
+    await manager.spawn("/root/parent", {
+      path: "/root/parent/child",
+      type: "worker",
+      task: "work",
+      wait: false,
+    });
+    await manager.spawn("/root", { path: "/fresh", type: "worker", task: "work", wait: false });
+    await tick();
+    const nested = drivers.get("/root/parent/child")!.options;
+    assert.match(JSON.stringify(nested.inherited), /Reading files/);
+    assert.match(JSON.stringify(nested.inherited), /Editing files/);
+    assert.doesNotMatch(JSON.stringify(nested.inherited), /raw parent secret|Later work/);
+    assert.deepEqual(
+      nested.inheritedContextEntries?.map((entry) => entry.customType),
+      ["subagent-history-capsule"],
+    );
+    assert.deepEqual(drivers.get("/fresh")!.options.inherited, []);
+    assert.deepEqual(drivers.get("/fresh")!.options.inheritedContextEntries, []);
+  } finally {
+    await manager.shutdown();
+  }
+});
+
+test("accepted sampled activity journals without requiring a live display label", async () => {
+  let sample: import("../src/types.ts").ThreadActivity | undefined;
+  const { manager, drivers } = fixture({
+    forkHistorySummaries: true,
+    housekeepingEnabled: false,
+    onActivity: (activity) => {
+      sample = activity;
+    },
+  });
+  try {
+    await manager.spawn("/root", { path: "worker", type: "worker", task: "work", wait: false });
+    await tick();
+    const worker = drivers.get("/root/worker")!;
+    const appended: unknown[] = [];
+    worker.driver.historyAnchor = () => "anchor";
+    worker.driver.appendHistory = (observation, anchor) => {
+      appended.push({ observation, anchor });
+      return true;
+    };
+    worker.options.onEvent({ kind: "activity", text: "Reading" });
+    assert.ok(sample);
+    assert.equal(manager.setSummary(sample.path, sample.run, "Reading notes", sample), true);
+    assert.deepEqual(appended, [
+      {
+        observation: { path: sample.path, run: sample.run, at: sample.at, text: "Reading notes" },
+        anchor: "anchor",
+      },
+    ]);
+    assert.equal(manager.get("/root/worker").summary, undefined);
+    assert.equal(manager.setSummary(sample.path, sample.run + 1, "Stale", sample), false);
+    assert.equal(appended.length, 1);
   } finally {
     await manager.shutdown();
   }
@@ -334,6 +431,56 @@ test("nested child reopens its parent first; a failed parent open is retried lat
   assert.deepEqual(childInherited, [parent.driver.snapshot()]);
   child.release();
   assert.equal((await manager.wait("/root", "worker/child")).state, "completed");
+  await manager.shutdown();
+});
+
+test("lazy compact fork freezes policy before restored parent opens", async () => {
+  let openParent!: (driver: AgentDriver) => void;
+  const parent = gated({
+    sessionFile: "/tmp/saved-parent.jsonl",
+    snapshot: () => [user("raw parent secret")],
+    history: () => ({
+      version: 1,
+      observations: [{ path: "/root/parent", run: 1, at: 1, text: "Editing" }],
+      omitted: 0,
+    }),
+  });
+  const child = gated();
+  let childOptions: DriverOptions | undefined;
+  const { manager } = fixture({
+    forkHistorySummaries: true,
+    createDriver: async (options) => {
+      if (options.path === "/root/parent")
+        return new Promise<AgentDriver>((resolve) => {
+          openParent = resolve;
+        });
+      childOptions = options;
+      return child.driver;
+    },
+  });
+  manager.restore([saved("/root/parent", { sessionFile: "/tmp/saved-parent.jsonl" })]);
+  await manager.spawn("/root", {
+    path: "/root/parent/child",
+    type: "worker",
+    task: "work",
+    wait: false,
+  });
+  await tick();
+  assert.equal(
+    manager.saved().find((entry) => entry.view.path.endsWith("/child"))?.compactHistory,
+    true,
+  );
+  manager.setLimits({ ...DEFAULT_MANAGER_SETTINGS, forkHistorySummaries: false });
+  openParent(parent.driver);
+  await tick();
+  await tick();
+  assert.ok(childOptions);
+  assert.match(JSON.stringify(childOptions.inherited), /Editing/);
+  assert.doesNotMatch(JSON.stringify(childOptions.inherited), /raw parent secret/);
+  assert.deepEqual(
+    childOptions.inheritedContextEntries?.map((entry) => entry.customType),
+    ["subagent-history-capsule"],
+  );
   await manager.shutdown();
 });
 

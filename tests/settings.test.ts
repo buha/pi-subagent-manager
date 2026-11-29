@@ -88,6 +88,7 @@ const settings = (
   subagentExtensions: false,
   checklistIntegration: false,
   housekeepingEnabled: false,
+  forkHistorySummaries: false,
   housekeepingModel: "",
 });
 
@@ -127,6 +128,7 @@ test("missing files return a fresh copy of defaults without diagnostics", (t) =>
       subagentExtensions: false,
       checklistIntegration: false,
       housekeepingEnabled: false,
+      forkHistorySummaries: false,
       housekeepingModel: "",
     },
     diagnostics: [],
@@ -382,6 +384,7 @@ test("save writes canonical 0600 files, creates owned directories, and reloads w
     subagentExtensions: false,
     checklistIntegration: false,
     housekeepingEnabled: false,
+    forkHistorySummaries: false,
     housekeepingModel: "",
     subagentMode: "opportunistic",
     toolFiltering: DEFAULTS.toolFiltering,
@@ -1273,4 +1276,17 @@ test("extension selections round-trip, override layers and compare structurally"
       /subagentExtensions must be/,
     );
   }
+});
+
+test("fork history is a separately scoped, default-off boolean", (t) => {
+  const f = fixture(t);
+  assert.equal(load(f).settings.forkHistorySummaries, false);
+  save(f, "user", { ...DEFAULTS, forkHistorySummaries: true });
+  assert.equal(load(f).settings.forkHistorySummaries, true);
+  writeJson(f.projectFile, { forkHistorySummaries: false });
+  assert.equal(load(f).settings.forkHistorySummaries, false);
+  assert.equal(load(f, false).settings.forkHistorySummaries, true);
+  writeJson(f.projectFile, { forkHistorySummaries: "yes" });
+  assert.match(load(f).diagnostics.join("\n"), /forkHistorySummaries must be a boolean/);
+  rejects(() => save(f, "user", { ...DEFAULTS, forkHistorySummaries: 1 }), /must be a boolean/);
 });
