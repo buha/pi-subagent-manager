@@ -1603,7 +1603,9 @@ test("[lab] Fork history toggles independently and persists", async (t) => {
   const field = enabled.menus[0]!.rows.find((row) => row.id === "forkHistorySummaries")!;
   assert.equal(field.label, "[lab] Fork history summaries");
   assert.equal(field.value, "Off");
-  assert.match(field.help!, /additional background calls/);
+  assert.match(field.help!, /same housekeeping lines as subagent live labels/);
+  assert.match(field.help!, /even if live-label display is off/);
+  assert.match(field.help!, /background housekeeping calls for the main agent/);
   assert.equal(enabled.value(1, "forkHistorySummaries"), "On");
   assert.equal(enabled.loaded.settings.forkHistorySummaries, true);
   assert.equal(enabled.loaded.settings.housekeepingEnabled, false);

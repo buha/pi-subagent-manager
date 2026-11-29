@@ -566,7 +566,7 @@ async function configureAgentsDialog(
             id: "forkHistorySummaries",
             label: "[lab] Fork history summaries",
             value: draft.forkHistorySummaries ? "On" : "Off",
-            help: "Experimental: forks inherit a bounded sequence of sampled one-line activity observations instead of the parent transcript; fresh agents are unchanged. History can have gaps, and missing history never falls back to the raw transcript.\nUses the selected housekeeping model independently of live labels, including additional background calls for the main agent. Forks only use cached lines and never wait for summarization. Off by default.",
+            help: "Experimental: forks inherit a bounded sequence of sampled one-line activity observations instead of the parent transcript; fresh agents are unchanged. History can have gaps, and missing history never falls back to the raw transcript.\nReuses the same housekeeping lines as subagent live labels, even if live-label display is off. Adds background housekeeping calls for the main agent. Forks only use cached lines and never wait for summarization. Requires a selected housekeeping model. Off by default.",
           },
           {
             id: "nerdFontIcons",
