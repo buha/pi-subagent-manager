@@ -118,7 +118,6 @@ test(
     await withOfflineHarness(
       {
         agentFiles: { worker },
-        managerSettings: { finalRecap: true },
         onRequest(request) {
           if (request.path) {
             const i = Number(request.path.at(-1));
@@ -211,7 +210,6 @@ test(
     await withOfflineHarness(
       {
         agentFiles: { worker },
-        managerSettings: { finalRecap: true },
         onRequest(request) {
           if (request.path) return children[Number(request.path.at(-1))]!.promise;
           rootCalls++;
@@ -270,7 +268,6 @@ for (const foreground of [true, false]) {
       await withOfflineHarness(
         {
           agentFiles: { worker },
-          managerSettings: { finalRecap: true },
           onRequest(request) {
             if (request.path) return child.promise;
             rootCalls++;
@@ -328,7 +325,6 @@ test(
     await withOfflineHarness(
       {
         agentFiles: { worker },
-        managerSettings: { finalRecap: true },
         onRequest() {
           assert.fail("a summary must not run across a session switch");
         },
@@ -357,9 +353,9 @@ test(
   },
 );
 
-for (const suppression of ["finalRecap", "off"] as const) {
+{
   test(
-    `Final Recap is suppressed by ${suppression} and off-mode results replay only once`,
+    `Subagent mode off suppresses recaps and results replay only once`,
     { timeout: 15000 },
     async () => {
       const child = deferred<AssistantMessage>();
@@ -367,7 +363,6 @@ for (const suppression of ["finalRecap", "off"] as const) {
       await withOfflineHarness(
         {
           agentFiles: { worker },
-          managerSettings: { finalRecap: true },
           onRequest(request) {
             if (request.path) return child.promise;
             rootCalls++;
@@ -385,11 +380,7 @@ for (const suppression of ["finalRecap", "off"] as const) {
             const settingsFile = join(directory, "subagent-manager", "settings.json");
             await writeFile(
               settingsFile,
-              JSON.stringify(
-                suppression === "off"
-                  ? { finalRecap: true, subagentMode: "off" }
-                  : { finalRecap: false },
-              ),
+              JSON.stringify({ subagentMode: "off", finalRecap: false }),
             );
             await reload(session);
             child.resolve(answer("Retained child result"));
@@ -398,28 +389,16 @@ for (const suppression of ["finalRecap", "off"] as const) {
               "completion retained under suppression",
             );
             await flushTimers();
-            // With recap disabled the async completion simply wakes the root (3rd request);
-            // in off mode nothing is delivered.
-            if (suppression === "finalRecap")
-              await waitFor(
-                () => requests.filter((r) => !r.path).length === 3,
-                "completion wakes root",
-              );
-            assert.equal(requests.filter((r) => !r.path).length, suppression === "off" ? 2 : 3);
+            assert.equal(requests.filter((r) => !r.path).length, 2);
             assert.equal(messages(session.sessionManager, SUMMARY).length, 0);
-            assert.equal(
-              messages(session.sessionManager, UPDATE).length,
-              suppression === "off" ? 0 : 1,
-            );
-            await writeFile(settingsFile, JSON.stringify({ finalRecap: true }));
+            assert.equal(messages(session.sessionManager, UPDATE).length, 0);
+            await writeFile(settingsFile, JSON.stringify({ finalRecap: false }));
             await reload(session);
-            if (suppression === "off") {
-              await waitFor(
-                () => requests.filter((r) => !r.path).length === 3 && session.isIdle,
-                "off-mode retained summary replayed",
-              );
-              assertLastVisible(session.sessionManager, "Replayed root summary");
-            }
+            await waitFor(
+              () => requests.filter((r) => !r.path).length === 3 && session.isIdle,
+              "off-mode retained summary replayed despite legacy false",
+            );
+            assertLastVisible(session.sessionManager, "Replayed root summary");
             await reload(session);
             await flushTimers();
             assert.equal(
@@ -454,7 +433,6 @@ for (const order of [
       await withOfflineHarness(
         {
           agentFiles: { worker },
-          managerSettings: { finalRecap: true },
           onRequest(request) {
             if (request.path) return children[Number(request.path.at(-1))]!.promise;
             rootCalls++;
@@ -529,7 +507,6 @@ test(
         agentFiles: {
           worker: worker.replace("allow: [agent_update]", "allow: [agent_update, agent_spawn]"),
         },
-        managerSettings: { finalRecap: true },
         onRequest(request) {
           if (request.path === "/root/worker-0/leaf") return leaf.promise;
           if (request.path === "/root/worker-0")
@@ -606,7 +583,6 @@ test(
     await withOfflineHarness(
       {
         agentFiles: { worker },
-        managerSettings: { finalRecap: true },
         onRequest(request) {
           if (request.path) return child.promise;
           rootCalls++;
@@ -678,7 +654,6 @@ test(
     await withOfflineHarness(
       {
         agentFiles: { worker },
-        managerSettings: { finalRecap: true },
         onRequest(request) {
           if (request.path) return children[Number(request.path.at(-1))]!.promise;
           rootCalls++;
@@ -761,7 +736,6 @@ test(
     await withOfflineHarness(
       {
         agentFiles: { worker },
-        managerSettings: { finalRecap: true },
         onRequest(request) {
           if (request.path === "/root/worker-0") return first.promise;
           if (request.path === "/root/next") return next.promise;
@@ -845,9 +819,9 @@ test(
 
 for (const foreground of [true, false]) {
   for (const reopen of [false, true]) {
-    for (const finalRecap of [false, true]) {
+    {
       test(
-        `inactive steer wakes root: ${foreground ? "foreground" : "detached"} spawn, ${reopen ? "reopened" : "retained"} session, recap ${finalRecap}`,
+        `inactive steer wakes root: ${foreground ? "foreground" : "detached"} spawn, ${reopen ? "reopened" : "retained"} session`,
         { timeout: 15000 },
         async () => {
           const resumed = deferred<AssistantMessage>();
@@ -855,7 +829,6 @@ for (const foreground of [true, false]) {
           await withOfflineHarness(
             {
               agentFiles: { worker },
-              managerSettings: { finalRecap },
               onRequest(request) {
                 if (request.path)
                   return request.pathCall === 1 ? answer("Initial child result") : resumed.promise;
@@ -907,7 +880,7 @@ for (const foreground of [true, false]) {
                 assertLastVisible(session.sessionManager, "Root handled resumed result");
                 assert.equal(
                   messages(session.sessionManager, SUMMARY).length,
-                  initialSummaries + (finalRecap ? 1 : 0),
+                  initialSummaries + 1,
                 );
                 await reload(session);
                 await flushTimers();

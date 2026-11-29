@@ -586,12 +586,6 @@ async function configureAgentsDialog(
           },
           checklistRow(draft.checklistIntegration, checklistStatus()),
           {
-            id: "finalRecap",
-            label: "[lab] Final Recap",
-            value: draft.finalRecap ? "On" : "Off",
-            help: "Experimental: when detached agents finish or fail and the main agent is idle, automatically ask the main agent to summarize their results.\nEnabling this may cause extra model turns and uses more tokens and context.\nOff by default. Subagent Mode Off suppresses automatic summaries.",
-          },
-          {
             id: "scope",
             label: "Save scope",
             value: scope === "user" ? "Global" : "Current Project",
@@ -707,8 +701,6 @@ async function configureAgentsDialog(
             "warning",
           );
         else draft.checklistIntegration = !draft.checklistIntegration;
-      } else if (action === "finalRecap") {
-        draft.finalRecap = !draft.finalRecap;
       } else if (action === "scope") {
         if (!ctx.isProjectTrusted())
           ctx.ui.notify("Project settings require a trusted project; saving globally.", "warning");

@@ -70,7 +70,6 @@ const settings = (
   toolFiltering: ToolFilteringMode = DEFAULTS.toolFiltering,
   widgetMode: WidgetMode = "full",
   nerdFontIcons = false,
-  finalRecap = false,
 ) => ({
   maxLevels,
   maxConcurrent,
@@ -84,7 +83,6 @@ const settings = (
   costIcon: "money",
   nerdFontIcons,
   loaderStyle: "circle",
-  finalRecap,
   subagentExtensions: false,
   checklistIntegration: false,
   housekeepingEnabled: false,
@@ -124,7 +122,6 @@ test("missing files return a fresh copy of defaults without diagnostics", (t) =>
       costIcon: "money",
       nerdFontIcons: false,
       loaderStyle: "circle",
-      finalRecap: false,
       subagentExtensions: false,
       checklistIntegration: false,
       housekeepingEnabled: false,
@@ -380,7 +377,6 @@ test("save writes canonical 0600 files, creates owned directories, and reloads w
     costIcon: "money",
     nerdFontIcons: false,
     loaderStyle: "circle",
-    finalRecap: false,
     subagentExtensions: false,
     checklistIntegration: false,
     housekeepingEnabled: false,
@@ -606,45 +602,15 @@ test("legacy settings without widgetMode keep full mode; invalid mode ignores it
   assert.match(result.diagnostics[0], /widgetMode must be full or minimal/);
 });
 
-test("Final Recap defaults off, layers by key, and saves in both scopes", (t) => {
+test("legacy finalRecap settings are ignored without invalidating other settings", (t) => {
   const f = fixture(t);
-  assert.equal(load(f).settings.finalRecap, false);
-  writeJson(f.globalFile, { maxLevels: 5 });
-  assert.equal(load(f).settings.finalRecap, false, "legacy files keep the default");
-  save(f, "user", { ...DEFAULTS, finalRecap: true, nerdFontIcons: true });
-  assert.equal(JSON.parse(readFileSync(f.globalFile, "utf8")).finalRecap, true);
-  writeJson(f.projectFile, { maxLevels: 4 });
-  assert.equal(load(f).settings.finalRecap, true, "missing project key inherits global");
-  writeJson(f.projectFile, { finalRecap: false });
-  assert.deepEqual(load(f), { settings: { ...DEFAULTS, nerdFontIcons: true }, diagnostics: [] });
-  assert.equal(
-    load(f, false).settings.finalRecap,
-    true,
-    "untrusted project does not override global",
-  );
-  save(f, "project", { ...DEFAULTS, finalRecap: true });
-  assert.equal(JSON.parse(readFileSync(f.projectFile, "utf8")).finalRecap, true);
-  assert.equal(load(f).settings.finalRecap, true);
-  save(f, "project", { ...DEFAULTS, finalRecap: false });
-  assert.equal(load(f).settings.finalRecap, false);
-});
-
-test("Final Recap rejects non-booleans atomically when loading and saving", (t) => {
-  const f = fixture(t);
-  save(f, "user", { ...DEFAULTS, finalRecap: true, maxLevels: 5 });
-  const before = readFileSync(f.globalFile, "utf8");
-  for (const invalid of ["true", "false", 0, 1, null, [], {}]) {
-    writeJson(f.projectFile, { finalRecap: invalid, maxLevels: 2 });
-    const result = load(f);
-    assert.deepEqual(result.settings, { ...DEFAULTS, finalRecap: true, maxLevels: 5 });
-    assert.equal(result.diagnostics.length, 1);
-    assert.match(result.diagnostics[0], escape(f.projectFile));
-    assert.match(result.diagnostics[0], /finalRecap must be a boolean/);
-    rejects(
-      () => save(f, "user", { ...DEFAULTS, finalRecap: invalid }),
-      /finalRecap must be a boolean/,
-    );
-    assert.equal(readFileSync(f.globalFile, "utf8"), before);
+  for (const value of [true, false, "invalid"]) {
+    writeJson(f.globalFile, { maxLevels: 5, finalRecap: value });
+    writeJson(f.projectFile, { maxConcurrent: 7, finalRecap: value });
+    assert.deepEqual(load(f), {
+      settings: { ...DEFAULTS, maxLevels: 5, maxConcurrent: 7 },
+      diagnostics: [],
+    });
   }
 });
 
@@ -731,9 +697,8 @@ test("layer snapshots preserve validated provenance, precedence and legacy norma
   assert.deepEqual(loaded.global, {
     maxLevels: 5,
     modelSelection: "pick-first-available",
-    finalRecap: true,
   });
-  assert.deepEqual(loaded.project, { maxLevels: 2, finalRecap: false });
+  assert.deepEqual(loaded.project, { maxLevels: 2 });
   assert.deepEqual(loaded.settings, {
     ...DEFAULTS,
     maxLevels: 2,
@@ -742,9 +707,7 @@ test("layer snapshots preserve validated provenance, precedence and legacy norma
   assert.equal(loaded.scope, "project");
   assert.deepEqual(loaded.diagnostics, []);
   loaded.global.maxLevels = 20;
-  loaded.project.finalRecap = true;
   assert.equal(loaded.settings.maxLevels, 2);
-  assert.equal(loaded.settings.finalRecap, false);
   assert.equal(loadManagerSettingsLayers(options).global.maxLevels, 5);
 });
 
@@ -782,7 +745,7 @@ test("invalid regular layers have no provenance but project files still select P
     assert.equal(loaded.diagnostics.length, 1);
     assert.match(loaded.diagnostics[0], escape(f.projectFile));
   }
-  writeJson(f.globalFile, { maxLevels: 2, finalRecap: "invalid" });
+  writeJson(f.globalFile, { maxLevels: 2, widgetMode: "invalid" });
   writeJson(f.projectFile, { maxConcurrent: 7 });
   const loaded = loadManagerSettingsLayers({ ...f, includeProject: true });
   assert.deepEqual(loaded.global, {});
@@ -800,14 +763,12 @@ test("sparse saves inherit lower layers and do not snapshot unrelated values", (
       settings: {
         ...DEFAULTS,
         maxLevels: 5,
-        finalRecap: true,
       },
     }),
     f.globalFile,
   );
   assert.deepEqual(JSON.parse(readFileSync(f.globalFile, "utf8")), {
     maxLevels: 5,
-    finalRecap: true,
   });
   const globalBefore = readFileSync(f.globalFile, "utf8");
   saveManagerOverrides({
@@ -841,7 +802,6 @@ test("saving built-in defaults in Project explicitly overrides changed global va
   assert.deepEqual(JSON.parse(readFileSync(f.projectFile, "utf8")), {
     maxLevels: DEFAULTS.maxLevels,
     costIcon: DEFAULTS.costIcon,
-    finalRecap: false,
   });
   assert.deepEqual(load(f).settings, DEFAULTS);
   saveManagerOverrides({ ...f, includeProject: true, scope: "user", settings: DEFAULTS });
@@ -887,7 +847,7 @@ test("sparse saves validate complete drafts and trust before any filesystem chan
       saveManagerOverrides({
         ...options,
         scope: "user",
-        settings: { ...DEFAULTS, finalRecap: "bad" } as unknown as ManagerSettings,
+        settings: { ...DEFAULTS, nerdFontIcons: "bad" } as unknown as ManagerSettings,
       }),
     /boolean/,
   );
@@ -1031,7 +991,7 @@ test("sparse Project saves normalize legacy values but reject malformed global b
     },
   });
   assert.deepEqual(JSON.parse(readFileSync(f.projectFile, "utf8")), { maxThreads: 90 });
-  writeJson(f.globalFile, { maxLevels: 5, finalRecap: "invalid" });
+  writeJson(f.globalFile, { maxLevels: 5, widgetMode: "invalid" });
   const before = readFileSync(f.projectFile, "utf8");
   rejects(
     () => saveManagerOverrides({ ...options, settings: { ...DEFAULTS, maxConcurrent: 7 } }),

@@ -2,7 +2,7 @@
 
 A detached spawn (`wait: false`) returns while its agent is still working. Completion and reporting timeouts are separate signals: finishing cancels the agent's reporting timer, then reevaluates whether the main agent should run. It never waits for that timer to expire.
 
-With [Final Recap](settings.md#labs-final-recap-finalrecap) enabled, completed, failed, and stopped detached agents contribute to a pending completion batch. The batch becomes ready when **no detached agent is starting or running**, including nested descendants. Without Final Recap, detached settlements request ordinary wakes instead of waiting for a batch. Progress alone does not request a turn; foreground results do not request an extra completion turn. A detached pause requests an ordinary wake, not a final-result recap.
+With [automatic completion recaps](settings.md#automatic-completion-recaps), completed, failed, and stopped detached agents contribute to a pending completion batch. The batch becomes ready when **no detached agent is starting or running**, including nested descendants. Progress alone does not request a turn; foreground results do not request an extra completion turn. A detached pause requests an ordinary wake, not a final-result recap.
 
 The scheduler knows whether a batch is ready—not whether the user's task is finished. Both kinds of trigger tell the main agent to collect results and continue unfinished work, or give a final recap if the overall task is complete.
 
@@ -32,7 +32,7 @@ flowchart TD
     Valid -->|Yes| Idle{"Main idle?"}
     Idle -->|No| Reconcile
     Idle -->|Yes| Flush["Drain mailbox and recheck live state"]
-    Flush --> Batch{"Final Recap on, no outstanding async agents, pending results?"}
+    Flush --> Batch{"No outstanding async agents, pending results?"}
     Batch -->|Yes| Recap["Reserve one completion/continuation turn"]
     Batch -->|No| Wake{"Wake intent remains?"}
     Wake -->|Yes| Normal["Reserve one ordinary wake turn"]
@@ -49,7 +49,7 @@ The 0 ms deferral leaves the current settlement boundary and coalesces events al
 
 ## Timing: siblings finish before their reporting timers
 
-This example has Final Recap on. Time runs downward; all three agents finish before their report deadlines.
+Time runs downward; all three agents finish before their report deadlines.
 
 ```mermaid
 sequenceDiagram
@@ -110,7 +110,7 @@ C's result is not copied into the root mailbox by this path. The main agent can 
 
 ## Timing: busy main, coalesced signals, and follow-up work
 
-Final Recap is on here. A timeout and the last completion arrive during compaction. Later, the automatic turn launches dependent work that finishes before main settles.
+A timeout and the last completion arrive during compaction. Later, the automatic turn launches dependent work that finishes before main settles.
 
 ```mermaid
 sequenceDiagram
@@ -139,7 +139,7 @@ sequenceDiagram
 
 ## Settings, cancellation, and persistence
 
-- **Subagent Mode Off:** suppresses notification delivery and automatic turns. Matching-session mailbox entries remain available for reconciliation when enabled. **Final Recap off** changes detached completion behavior to ordinary wakes; it is not a master switch for all automatic turns.
+- **Subagent Mode Off:** suppresses notification delivery and automatic turns. Matching-session mailbox entries remain available for reconciliation when enabled.
 - **One automatic turn at a time:** `rootTurnRunning` reserves a requested turn until main's `agent_settled`. Results arriving during it remain pending for a follow-up. The reservation covers both ordinary wakes and completion/continuation turns.
 - **Session changes:** tree navigation, switching, and forking cancel scheduled work and suppress cancellation-generated turns while stopping old threads. Attaching a session changes the generation; shutdown cancels the timer and changes the generation too. Deferred callbacks recheck session identity and generation before acting.
 - **Branch-local recovery:** root mailbox entries carry `rootSessionId` and a unique `details.mailboxId`. Delivered `pi-subagent:update` messages identify notifications already placed in context. Completion-trigger messages (`pi-subagent:final-recap`) record the completion `mailboxIds` consumed by that batch, so reconciliation does not recap those same IDs again. Ordinary wake intent is an in-memory flag, not a separate durable acknowledgment log.

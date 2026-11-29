@@ -402,11 +402,7 @@ export default function piSubagent(pi: ExtensionAPI): void {
     // compacting, which does not necessarily produce an agent_settled event.
     if (
       !wakeRequested &&
-      !(
-        limits.finalRecap &&
-        (manager?.outstandingAsync() ?? 0) === 0 &&
-        pendingSummaries(ctx).length > 0
-      ) &&
+      !((manager?.outstandingAsync() ?? 0) === 0 && pendingSummaries(ctx).length > 0) &&
       !pendingRootNotifications(ctx).some((notification) => notification.trigger === true)
     )
       return;
@@ -430,10 +426,7 @@ export default function piSubagent(pi: ExtensionAPI): void {
           return;
         }
         drainRootMailbox(ctx);
-        const notifications =
-          limits.finalRecap && (manager?.outstandingAsync() ?? 0) === 0
-            ? pendingSummaries(ctx)
-            : [];
+        const notifications = (manager?.outstandingAsync() ?? 0) === 0 ? pendingSummaries(ctx) : [];
         if (!notifications.length && !wakeRequested) return;
         const wasWakeRequested = wakeRequested;
         wakeRequested = false;
@@ -515,7 +508,6 @@ export default function piSubagent(pi: ExtensionAPI): void {
     try {
       if (event.recipient === "/root") {
         const recap =
-          limits.finalRecap &&
           !suspendingSummaries &&
           event.kind === "settled" &&
           event.async &&
@@ -526,7 +518,7 @@ export default function piSubagent(pi: ExtensionAPI): void {
           // Foreground results already handled by a busy main thread do not need
           // another turn. Completions during a summary do need a follow-up summary.
           finalRecap: recap,
-          // Recap mode defers the turn until every outstanding async agent has reported.
+          // Completion batching defers the turn until every outstanding async agent has reported.
           trigger:
             !suspendingSummaries &&
             (event.kind === "timeout" || (event.kind === "settled" && event.async && !recap)),

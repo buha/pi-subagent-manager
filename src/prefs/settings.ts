@@ -67,7 +67,6 @@ export interface ManagerSettings {
   costIcon: CostIcon;
   nerdFontIcons: boolean;
   loaderStyle: LoaderStyle;
-  finalRecap: boolean;
   subagentExtensions: SubagentExtensionSelection;
   checklistIntegration: boolean;
   /** [labs] One-line agent work summaries written by the housekeeping model. */
@@ -95,7 +94,6 @@ export const DEFAULT_MANAGER_SETTINGS: ManagerSettings = {
   costIcon: "money",
   nerdFontIcons: false,
   loaderStyle: "circle",
-  finalRecap: false,
   subagentExtensions: false,
   checklistIntegration: false,
   housekeepingEnabled: false,
@@ -121,7 +119,6 @@ const KEYS = [
   "costIcon",
   "nerdFontIcons",
   "loaderStyle",
-  "finalRecap",
   "subagentExtensions",
   "checklistIntegration",
   "housekeepingEnabled",
@@ -163,13 +160,20 @@ function isExtensionSelectionPath(entry: unknown): entry is string {
   if (typeof entry !== "string" || !entry || entry.includes("\0")) return false;
   if (entry.startsWith(AGENT_DIR_EXTENSION_PREFIX)) {
     const suffix = entry.slice(AGENT_DIR_EXTENSION_PREFIX.length);
-    return !suffix.includes("\\") &&
-      suffix.split("/").every((part) => part && part !== "." && part !== "..");
+    return (
+      !suffix.includes("\\") &&
+      suffix.split("/").every((part) => part && part !== "." && part !== "..")
+    );
   }
   if (entry === AGENT_DIR_EXTENSION_PREFIX.slice(0, -1)) return false;
   if (isAbsolute(entry)) return resolve(entry) === entry;
-  return normalize(entry) === entry &&
-    entry !== "." && entry !== ".." && !entry.startsWith(`..${sep}`) && !entry.endsWith(sep);
+  return (
+    normalize(entry) === entry &&
+    entry !== "." &&
+    entry !== ".." &&
+    !entry.startsWith(`..${sep}`) &&
+    !entry.endsWith(sep)
+  );
 }
 
 function requirement(key: (typeof KEYS)[number]): string {
@@ -177,7 +181,6 @@ function requirement(key: (typeof KEYS)[number]): string {
     return "subagentExtensions must be a boolean or an array of absolute, project-relative, or $PI_CODING_AGENT_DIR paths";
   if (
     key === "nerdFontIcons" ||
-    key === "finalRecap" ||
     key === "checklistIntegration" ||
     key === "housekeepingEnabled" ||
     key === "forkHistorySummaries"
@@ -210,7 +213,7 @@ function parseSettings(content: string): Partial<ManagerSettings> {
   }
   const record = parsed as Record<string, unknown>;
   for (const key of Object.keys(record)) {
-    if (!isSupportedKey(key) && key !== "scopedModelFiltering")
+    if (!isSupportedKey(key) && key !== "scopedModelFiltering" && key !== "finalRecap")
       throw new Error(`Unknown settings key: ${key}`);
   }
   const layer: Partial<ManagerSettings> = {};
@@ -227,7 +230,6 @@ function parseSettings(content: string): Partial<ManagerSettings> {
     const value = record[key];
     if (
       key === "nerdFontIcons" ||
-      key === "finalRecap" ||
       key === "checklistIntegration" ||
       key === "housekeepingEnabled" ||
       key === "forkHistorySummaries"

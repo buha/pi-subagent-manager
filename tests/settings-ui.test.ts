@@ -1,5 +1,13 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, relative } from "node:path";
 import test, { type TestContext } from "node:test";
@@ -215,7 +223,7 @@ test("lab labels remain in the name column with saved dots between name and valu
     assert.ok(ids.indexOf(id) < ids.indexOf("housekeeping"), `${id} precedes lab settings`);
     assert.doesNotMatch(result.menus[0]!.rows.find((row) => row.id === id)!.label, /^\[lab\]/);
   }
-  for (const id of ["nerdFontIcons", "subagentExtensions", "checklistIntegration", "finalRecap"]) {
+  for (const id of ["nerdFontIcons", "subagentExtensions", "checklistIntegration"]) {
     const row = result.menus[0]!.rows.find((row) => row.id === id)!;
     assert.match(row.label, /^\[lab\] /);
     assert.equal(row.renderLabel, undefined, "lab label is not stripped by a formatter");
@@ -1139,51 +1147,13 @@ for (const width of [32, 80]) {
   });
 }
 
-test("[lab] Final Recap toggles and saves to both scopes", async (t) => {
-  const enabled = await run(t, ["finalRecap", "save"]);
-  const field = enabled.menus[0]!.rows.find((row) => row.id === "finalRecap")!;
-  assert.equal(field.label, "[lab] Final Recap");
-  assert.equal(field.value, "Off");
-  assert.equal(enabled.value(1, "finalRecap"), "On");
-  assert.match(enabled.menus[1]!.title, /unsaved/);
-  assert.equal(enabled.applied, 1);
-  assert.equal(enabled.loaded.settings.finalRecap, true);
-  assert.equal(JSON.parse(readFileSync(enabled.userFile, "utf8")).finalRecap, true);
-
-  const disabled = await run(t, ["finalRecap", "save"], {
-    global: { finalRecap: true },
-    project: {},
-    trusted: true,
-  });
-  assert.equal(disabled.value(1, "finalRecap"), "Off");
-  assert.equal(disabled.loaded.settings.finalRecap, false);
-  assert.equal(disabled.applied, 1);
-  assert.equal(JSON.parse(readFileSync(disabled.projectFile, "utf8")).finalRecap, false);
-  assert.deepEqual(JSON.parse(readFileSync(disabled.userFile, "utf8")), { finalRecap: true });
+test("settings do not expose a Final Recap toggle", async (t) => {
+  const result = await run(t, ["cancel"]);
+  assert.equal(
+    result.menus[0]!.rows.some((row) => row.id === "finalRecap"),
+    false,
+  );
 });
-
-test("[lab] Final Recap cancellation, toggle reversal and restore-defaults keep it opt-in", async (t) => {
-  const cancelled = await run(t, ["finalRecap", "cancel"]);
-  assert.equal(cancelled.applied, 0);
-  assert.equal(existsSync(cancelled.userFile), false);
-  assert.equal(cancelled.loaded.settings.finalRecap, false);
-  const reverted = await run(t, ["finalRecap", "finalRecap", "save"]);
-  assert.doesNotMatch(reverted.menus[2]!.title, /unsaved/);
-  assert.equal(reverted.loaded.settings.finalRecap, false);
-  const restored = await run(t, ["defaults", "user", "cancel"], {
-    settings: { ...DEFAULT_MANAGER_SETTINGS, finalRecap: true },
-  });
-  assert.equal(restored.value(2, "finalRecap"), "Off");
-  assert.equal(restored.loaded.settings.finalRecap, false);
-});
-
-for (const width of [32, 80]) {
-  test(`[lab] Final Recap renders a bordered settings frame at width ${width}`, async (t) => {
-    const result = await run(t, ["finalRecap", "cancel"], { width });
-    assert.ok(result.renders.every((lines) => lines[0]!.includes("Agents settings")));
-    assert.equal(result.value(1, "finalRecap"), "On");
-  });
-}
 
 test("Footer display opens a submenu and saves all three locations with integration IDs", async (t) => {
   for (const mode of ["pi-footer-event", "pi-footer-status", "pi-status"] as const) {
@@ -1546,7 +1516,7 @@ test("[lab] Saved-On checklist integration shows inactive when unavailable and c
   assert.equal(off.loaded.settings.checklistIntegration, false);
   assert.equal(off.applied, 1);
   // Saving other changes does not disturb a stored On that is merely inactive.
-  const keep = await run(t, ["finalRecap", "save"], {
+  const keep = await run(t, ["nerdFontIcons", "save"], {
     settings,
     global: settings,
     checklistStatus: UNAVAILABLE(),

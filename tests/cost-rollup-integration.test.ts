@@ -171,6 +171,11 @@ test(
           records(restored).map((record) => record.totalUsd),
           [0.5, 0.8],
         );
+        // Steering a retained agent starts detached work, which requests a recap.
+        for (let i = 0; i < 100 && (rootCalls < 3 || !session.isIdle); i++)
+          await new Promise((resolve) => setTimeout(resolve, 10));
+        assert.equal(rootCalls, 3, "resumed detached completion wakes the parent once");
+        assert.equal(session.isIdle, true);
         await reloadSettings(session);
         await close(session);
         restored = SessionManager.open(file);
@@ -193,7 +198,7 @@ test(
         approximately(replacement.costUsd, 0.2);
         approximately(total(restored), 1);
         assert.equal(records(restored).length, 3);
-        assert.equal(rootCalls, 2, "foreground settlement does not wake the parent");
+        assert.equal(rootCalls, 3, "foreground settlement does not wake the parent");
         assert.deepEqual(errors, []);
       },
     );
