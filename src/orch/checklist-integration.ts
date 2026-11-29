@@ -226,5 +226,10 @@ export function checklistGuidance(mode: "opportunistic" | "orchestration"): stri
       ? "As /root in orchestration mode you MUST use checklist_create, checklist_read and checklist_update to plan, track and report orchestration work: create a task for every delegated unit and keep statuses current."
       : "When you track work with checklist_create, checklist_read or checklist_update, you may also label delegated tasks by agent. Using the checklist is optional in opportunistic mode.",
     tagging,
+    ...(mode === "orchestration"
+      ? [
+          "For tasks needing an expanded plan, set meta.plan to the path of one local .txt or .md file; the assigned agent can read it if needed.",
+        ]
+      : []),
   ].join("\n");
 }

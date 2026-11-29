@@ -378,7 +378,12 @@ test("guidance text: root orchestration must use the checklist, opportunistic is
   assert.match(orchestration, /MUST use checklist_create, checklist_read and checklist_update/);
   assert.match(orchestration, /meta: \{ agent: "\/root\/task-slug" \}/);
   assert.match(orchestration, /at most 10 keys, keys ≤40 characters, strings ≤200 characters/);
+  assert.match(
+    orchestration,
+    /For tasks needing an expanded plan, set meta\.plan to the path of one local \.txt or \.md file; the assigned agent can read it if needed\./,
+  );
   const opportunistic = checklistGuidance("opportunistic");
+  assert.doesNotMatch(opportunistic, /meta\.plan/);
   assert.doesNotMatch(opportunistic, /MUST/);
   assert.match(opportunistic, /optional in opportunistic mode/);
   assert.match(opportunistic, /meta\.agent|agent: "\/root\/task-slug"/);
