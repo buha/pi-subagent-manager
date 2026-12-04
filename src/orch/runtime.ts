@@ -200,6 +200,7 @@ export function createDriverFactory(
   getToolFiltering: () => ToolFilteringMode = () => "allowed",
   getInheritedTools: () => InheritedToolSource = () => ({ tools: [], activeNames: [] }),
   getSubagentExtensions: () => SubagentExtensionSelection = () => false,
+  getRootShellSettings: () => { shellCommandPrefix?: string; shellPath?: string } = () => ({}),
 ): DriverFactory & {
   resolveAgentSettings(type: AgentType, parentPath: string): ResolvedAgentSettings;
 } {
@@ -437,6 +438,7 @@ export function createDriverFactory(
         (options.type.tools?.allow?.includes(name) && toolFiltering === "allowed"),
     );
     const projectTrusted = ctx.isProjectTrusted?.() ?? false;
+    const { shellCommandPrefix, shellPath } = getRootShellSettings();
     const extensionPaths =
       extensionSelection === false ||
       (Array.isArray(extensionSelection) && !extensionSelection.length)
@@ -449,7 +451,10 @@ export function createDriverFactory(
     // Keep discovery settings OUT of this loader: reload() resolves packages with
     // auto-install enabled. An empty in-memory package/resource list ensures it
     // only loads the already-resolved files and cannot install missing packages.
-    const settingsManager = SettingsManager.inMemory({ cacheWarming: "off" }, { projectTrusted });
+    const settingsManager = SettingsManager.inMemory(
+      { cacheWarming: "off", shellCommandPrefix, shellPath },
+      { projectTrusted },
+    );
     let parkQueue = () => {};
     const pauseBoundary = () => {
       if (!options.shouldPause()) return undefined;
