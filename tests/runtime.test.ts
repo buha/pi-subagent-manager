@@ -14,6 +14,7 @@ import {
   ModelRegistry,
   ModelRuntime,
   SessionManager,
+  SettingsManager,
   type ExtensionContext,
   type ToolDefinition,
 } from "@earendil-works/pi-coding-agent";
@@ -231,6 +232,7 @@ test("isolated real SDK driver without credentials", async (t) => {
     let modelSelection: ModelSelectionMode = "pick-first-scoped";
     let toolFiltering: ToolFilteringMode = "allowed";
     let subagentExtensions: SubagentExtensionSelection = false;
+    let rootShellSettings: { shellCommandPrefix?: string; shellPath?: string } = {};
     let inheritedTools: InheritedToolSource = { tools: [], activeNames: [] };
     const factory = createDriverFactory(
       () => ctx,
@@ -238,6 +240,7 @@ test("isolated real SDK driver without credentials", async (t) => {
       () => toolFiltering,
       () => inheritedTools,
       () => subagentExtensions,
+      () => rootShellSettings,
     );
     const events: DriverEvent[] = [];
     let pause = false;
@@ -320,6 +323,40 @@ test("isolated real SDK driver without credentials", async (t) => {
           .length,
         1,
       );
+    });
+
+    await t.test("child runtime inherits root shell settings", async () => {
+      const originalInMemory = SettingsManager.inMemory;
+      const captured: Array<{
+        cacheWarming?: string;
+        shellCommandPrefix?: string;
+        shellPath?: string;
+      }> = [];
+      (SettingsManager as unknown as { inMemory: typeof SettingsManager.inMemory }).inMemory = ((
+        settings,
+        createOptions,
+      ) => {
+        captured.push(settings ?? {});
+        return originalInMemory.call(SettingsManager, settings, createOptions);
+      }) as typeof SettingsManager.inMemory;
+      try {
+        rootShellSettings = {
+          shellCommandPrefix: 'export PI_SUBAGENT_PREFIX_TEST="yes"',
+          shellPath: "/bin/bash",
+        };
+        const driver = await create(options({ path: "/root/shell-settings" }));
+        next = answer("shell settings");
+        await driver.prompt("check shell settings inheritance");
+        const childSettings = captured.find((entry) => entry.cacheWarming === "off");
+        assert.ok(childSettings);
+        assert.equal(childSettings.shellCommandPrefix, rootShellSettings.shellCommandPrefix);
+        assert.equal(childSettings.shellPath, rootShellSettings.shellPath);
+      } finally {
+        (SettingsManager as unknown as { inMemory: typeof SettingsManager.inMemory }).inMemory =
+          originalInMemory;
+        rootShellSettings = {};
+        next = answer("child answer");
+      }
     });
 
     await t.test("prune metadata is present at session_start and remains child-local", async () => {

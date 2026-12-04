@@ -566,6 +566,13 @@ export default function piSubagent(pi: ExtensionAPI): void {
       () => limits.toolFiltering,
       () => inheritedTools.snapshot(),
       () => limits.subagentExtensions,
+      () => {
+        const settings = pi.getSettings();
+        return {
+          shellCommandPrefix: settings.shellCommandPrefix,
+          shellPath: settings.shellPath,
+        };
+      },
     );
   let driverFactory = makeDriverFactory();
   const toolsFor = (path: string) =>
