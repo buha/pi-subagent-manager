@@ -1,6 +1,6 @@
 {
   "name": "pi-subagent-manager",
-  "version": "1.16.0",
+  "version": "1.17.0",
   "description": "Hierarchical, steerable subagent threads for pi",
   "type": "module",
   "main": "./dist/index.js",
