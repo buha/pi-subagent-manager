@@ -51,6 +51,26 @@ test("selectPreferredModel uses preference order and returns undefined without p
   assert.equal(selectPreferredModel({ name: "w" }, [], false), undefined);
 });
 
+test("selectPreferredModel respects a monotonic floor and fails closed for stale markers", () => {
+  const type = { name: "researcher", models: ["p/first", "p/second", "p/third"] };
+  assert.equal(
+    selectPreferredModel(type, eligible("p/first", "p/second", "p/third"), true, "p/second"),
+    "p/second",
+  );
+  assert.equal(
+    selectPreferredModel(type, eligible("p/first", "p/third"), true, "p/second", false),
+    "p/third",
+  );
+  assert.throws(
+    () => selectPreferredModel(type, eligible("p/first"), true, "p/second"),
+    /at or after failover floor p\/second/,
+  );
+  assert.throws(
+    () => selectPreferredModel(type, eligible("p/first"), true, "p/removed"),
+    /persisted model failover floor[\s\S]*p\/removed[\s\S]*Restore/,
+  );
+});
+
 test("selectPreferredModel errors name the agent, preferences and available models per filtering mode", () => {
   const type = { name: "researcher", models: ["p/preferred", "p/fallback"] };
   assert.throws(

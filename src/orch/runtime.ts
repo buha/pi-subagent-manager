@@ -1,5 +1,12 @@
 import path from "node:path";
-import type { AssistantMessage } from "@earendil-works/pi-ai";
+import {
+  createAssistantMessageEventStream,
+  type AssistantMessage,
+  type AssistantMessageEvent,
+  type Model,
+  type SimpleStreamOptions,
+  type TranscriptContext,
+} from "@earendil-works/pi-ai";
 import { clampThinkingLevel } from "@earendil-works/pi-ai/compat";
 import { existsSync } from "node:fs";
 import { mkdir, readFile, realpath } from "node:fs/promises";
@@ -59,6 +66,8 @@ import {
 const BUILTINS = ["read", "bash", "powershell", "edit", "write", "grep", "find", "ls"];
 /** Persisted before transcript messages so older-leaf restores still carry ownership. */
 const THREAD_OWNERSHIP_TYPE = "pi-subagent:thread:v1";
+/** Branch-local monotonic model preference floor. It is never copied to another driver. */
+const MODEL_FAILOVER_FLOOR_TYPE = "pi-subagent:model-failover-floor:v1";
 const SESSION_FILE_ERROR =
   "Subagent sessionFile must be a JSONL file inside this root's session directory";
 type ScopedModel = ExtensionContext["scopedModels"][number];
@@ -76,6 +85,91 @@ function scopedModelsKey(scopedModels: readonly ScopedModel[]): string {
   return scopedModels
     .map(({ model, thinkingLevel }) => `${modelIdentity(model)}\0${thinkingLevel ?? ""}`)
     .join("\n");
+}
+
+const NON_ROUTABLE_PROVIDER_FAILURE =
+  /\b(?:context (?:length|window)|context_length_exceeded|maximum context|too many tokens|token limit|prompt too long|input (?:is )?too long|invalid_request(?:_error)?|content (?:filter|policy)|content_policy_violation|moderation|safety|policy(?: violation|_violation)|invalid[ _]tool(?:[ _]schema)?|tool[ _](?:schema|arguments?))\b/i;
+const PROVIDER_FAILURE_CODE =
+  /\b(?:model_not_found|model_unavailable|invalid_api_key|authentication_error|unauthorized|rate_limit(?:_exceeded)?|insufficient_quota|quota_exceeded|service_unavailable|provider_overloaded)\b/i;
+
+const asHttpStatus = (value: unknown): number | undefined => {
+  const status =
+    typeof value === "number"
+      ? value
+      : typeof value === "string" && /^\d{3}$/.test(value)
+        ? Number(value)
+        : Number.NaN;
+  return Number.isInteger(status) && status >= 400 && status < 600 ? status : undefined;
+};
+
+function structuredProviderStatus(message: AssistantMessage): number | undefined {
+  const carrier = message as AssistantMessage & {
+    status?: unknown;
+    statusCode?: unknown;
+    error?: { status?: unknown; statusCode?: unknown };
+  };
+  return (
+    asHttpStatus(carrier.status) ??
+    asHttpStatus(carrier.statusCode) ??
+    asHttpStatus(carrier.error?.status) ??
+    asHttpStatus(carrier.error?.statusCode)
+  );
+}
+
+function providerEnvelopeStatus(text: string): number | undefined {
+  const anchored =
+    text.match(/^\s*([45]\d{2})(?:\s*:\s*|\s+(?!ms\b|seconds?\b))/i) ??
+    text.match(/^\s*OpenAI\s+(?:API\s+)?error\s*\(([45]\d{2})\)\s*:/i) ??
+    text.match(/^\s*Anthropic\s+([45]\d{2})\s*(?::|\{)/i);
+  if (anchored) return asHttpStatus(anchored[1]);
+
+  try {
+    const parsed: unknown = JSON.parse(text);
+    if (!parsed || typeof parsed !== "object" || !("error" in parsed)) return undefined;
+    const error = (parsed as { error?: unknown }).error;
+    if (!error || typeof error !== "object") return undefined;
+    const carrier = error as { status?: unknown; statusCode?: unknown; code?: unknown };
+    // Google-style normalized JSON uses error.code for the HTTP status.
+    return (
+      asHttpStatus(carrier.status) ?? asHttpStatus(carrier.statusCode) ?? asHttpStatus(carrier.code)
+    );
+  } catch {
+    return undefined;
+  }
+}
+
+/** Retry only genuine provider/client HTTP failures emitted before generation starts. */
+export function isRoutableProviderFailure(message: AssistantMessage, status?: number): boolean {
+  if (message.stopReason !== "error" || !message.errorMessage) return false;
+  const text = message.errorMessage;
+  // Request, context, tool and policy defects belong to this request, regardless of an
+  // HTTP status (some providers report them as 5xx). Never move those requests elsewhere.
+  if (NON_ROUTABLE_PROVIDER_FAILURE.test(text)) return false;
+  const httpStatus =
+    asHttpStatus(status) ?? structuredProviderStatus(message) ?? providerEnvelopeStatus(text);
+  if (httpStatus !== undefined) return true;
+  return PROVIDER_FAILURE_CODE.test(text);
+}
+
+function streamRuntimeError(model: Model<any>, error: unknown): AssistantMessage {
+  return {
+    role: "assistant",
+    content: [],
+    provider: model.provider,
+    model: model.id,
+    api: model.api,
+    stopReason: "error",
+    errorMessage: error instanceof Error ? error.message : String(error),
+    timestamp: Date.now(),
+    usage: {
+      input: 0,
+      output: 0,
+      cacheRead: 0,
+      cacheWrite: 0,
+      totalTokens: 0,
+      cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+    },
+  };
 }
 
 function isJsonlWithin(directory: string, file: string): boolean {
@@ -222,12 +316,16 @@ export function createDriverFactory(
     type: AgentType,
     scopedModels: readonly ScopedModel[],
     filtering: boolean,
+    preferenceFloor?: string,
+    includeFloor = true,
   ) => {
     const restricted = filtering && scopedModels.length > 0;
     return selectPreferredModel(
       type,
       restricted ? availableScopedModels(scopedModels) : availableModelCandidates(),
       restricted,
+      preferenceFloor,
+      includeFloor,
     );
   };
   // Discovery and new/restored drivers share model selection and thinking inheritance.
@@ -235,6 +333,7 @@ export function createDriverFactory(
     type: AgentType,
     parentPath?: string | null,
     restored?: ReturnType<SessionManager["buildSessionContext"]>,
+    preferenceFloor?: string,
   ) => {
     const ctx = getRootContext();
     const parent = parentPath
@@ -250,7 +349,12 @@ export function createDriverFactory(
     } else if (preferences !== undefined) {
       const filtering = mode === "pick-first-scoped";
       ({ provider, id } = parseModelIdentity(
-        selectTypeModelPreference(type, normalizeScopedModels(ctx.scopedModels), filtering)!,
+        selectTypeModelPreference(
+          type,
+          normalizeScopedModels(ctx.scopedModels),
+          filtering,
+          preferenceFloor,
+        )!,
       ));
     } else if (restored?.model) {
       provider = restored.model.provider;
@@ -359,16 +463,36 @@ export function createDriverFactory(
     // Use Current ignores definition preferences, including for restored/nested sessions.
     const modelPreferences =
       modelSelection === "use-current" ? undefined : getModelPreferences(options.type);
+    let preferenceFloor: string | undefined;
+    const floorEntry = [...sessionManager.getBranch()]
+      .reverse()
+      .find((entry) => entry.type === "custom" && entry.customType === MODEL_FAILOVER_FLOOR_TYPE);
+    if (floorEntry?.type === "custom") {
+      const floor = (floorEntry.data as { model?: unknown } | undefined)?.model;
+      if (typeof floor !== "string")
+        throw new Error(
+          `Subagent ${JSON.stringify(options.path)} has invalid persisted model failover metadata; start a new session.`,
+        );
+      preferenceFloor = floor;
+      if (modelPreferences === undefined || !modelPreferences.includes(floor)) {
+        throw new Error(
+          `Subagent ${JSON.stringify(options.path)} has persisted model failover floor ${JSON.stringify(floor)}, but the current models configuration cannot resolve it. Restore the previous models configuration or start a new session.`,
+        );
+      }
+    }
     const filteringEnabled = () => getModelSelection() === "pick-first-scoped";
     const selectModelPreference = (
       scopedModels: readonly ScopedModel[],
       filtering = filteringEnabled(),
-    ) => selectTypeModelPreference(options.type, scopedModels, filtering);
+      floor = preferenceFloor,
+      includeFloor = true,
+    ) => selectTypeModelPreference(options.type, scopedModels, filtering, floor, includeFloor);
     const initialScopedModels = normalizeScopedModels(ctx.scopedModels);
     const { provider, id, thinkingLevel } = resolveInitialSettings(
       options.type,
       options.parentPath,
       restored,
+      preferenceFloor,
     );
     options.signal.throwIfAborted();
     const runtime = await ModelRuntime.create({
@@ -713,13 +837,13 @@ export function createDriverFactory(
       currentIdentity: string | undefined,
       liveScopedModels: readonly ScopedModel[],
     ) => {
-      if (!filteringEnabled() || modelPreferences === undefined) return;
-      const preferredIdentity = selectModelPreference(liveScopedModels, true);
+      if (modelPreferences === undefined) return;
+      const preferredIdentity = selectModelPreference(liveScopedModels, filteringEnabled());
       if (!preferredIdentity) return;
       if (!currentIdentity) throw new Error(`Subagent ${options.path} has no selected model`);
       if (currentIdentity !== preferredIdentity) {
         throw new Error(
-          `Agent type ${JSON.stringify(options.type.name)} scope changed for subagent ${JSON.stringify(options.path)}: current model is ${currentIdentity} but preferred is ${preferredIdentity}; resume agent to use ${preferredIdentity}.`,
+          `Agent type ${JSON.stringify(options.type.name)} scope changed or credentials changed for subagent ${JSON.stringify(options.path)}: current model is ${currentIdentity} but preferred is ${preferredIdentity}; resume agent to use ${preferredIdentity}.`,
         );
       }
     };
@@ -779,13 +903,6 @@ export function createDriverFactory(
     }
     diagnosticsInitialized = true;
     const streamFunction = session.agent.streamFunction;
-    session.agent.streamFunction = async (requestModel, context, streamOptions) => {
-      assertScopedRequestAuthorized(
-        modelIdentity(requestModel),
-        normalizeScopedModels(getRootContext().scopedModels),
-      );
-      return streamFunction(requestModel, context, streamOptions);
-    };
     const mailbox = new DurableMailbox(sessionManager);
     const emitCheckpoint = () =>
       options.onEvent({
@@ -794,6 +911,159 @@ export function createDriverFactory(
         sessionFile: session.sessionFile,
         sessionLeafId: sessionManager.getLeafId(),
       });
+    let persistedPreferenceFloor = floorEntry?.type === "custom" ? preferenceFloor : undefined;
+    const commitPreferenceFloor = (identity: string, advance: boolean) => {
+      if (modelPreferences === undefined || (preferenceFloor === undefined && !advance)) {
+        updateResolved();
+        return;
+      }
+      const oldIndex =
+        preferenceFloor === undefined ? -1 : modelPreferences.indexOf(preferenceFloor);
+      const nextIndex = modelPreferences.indexOf(identity);
+      if (nextIndex < oldIndex)
+        throw new Error(
+          `Model failover for subagent ${JSON.stringify(options.path)} cannot move from ${preferenceFloor} back to ${identity}`,
+        );
+      preferenceFloor = identity;
+      if (persistedPreferenceFloor !== identity) {
+        sessionManager.appendCustomEntry(MODEL_FAILOVER_FLOOR_TYPE, { model: identity });
+        persistedPreferenceFloor = identity;
+        emitCheckpoint();
+      }
+      updateResolved();
+    };
+    const startModelAttempt = async (
+      attemptModel: Model<any>,
+      context: TranscriptContext,
+      streamOptions: SimpleStreamOptions | undefined,
+      failedIdentity?: string,
+    ) => {
+      await mirrorRuntimeAuth(attemptModel.provider);
+      const identity = modelIdentity(attemptModel);
+      const liveScopedModels = normalizeScopedModels(getRootContext().scopedModels);
+      if (failedIdentity === undefined) {
+        assertScopedRequestAuthorized(identity, liveScopedModels);
+      } else {
+        const expected = selectModelPreference(
+          liveScopedModels,
+          filteringEnabled(),
+          failedIdentity,
+          false,
+        );
+        if (expected !== identity)
+          throw new Error(
+            `Subagent ${JSON.stringify(options.path)} model scope or credentials changed before failover to ${identity}; expected ${expected}.`,
+          );
+      }
+      streamOptions?.signal?.throwIfAborted();
+      let responseStatus: number | undefined;
+      const previousOnResponse = streamOptions?.onResponse;
+      const attemptOptions = {
+        ...streamOptions,
+        onResponse: async (
+          response: Parameters<NonNullable<SimpleStreamOptions["onResponse"]>>[0],
+          model: Parameters<NonNullable<SimpleStreamOptions["onResponse"]>>[1],
+        ) => {
+          responseStatus = response.status;
+          await previousOnResponse?.(response, model);
+        },
+      };
+      const stream = await streamFunction(attemptModel, context, attemptOptions);
+      commitPreferenceFloor(identity, failedIdentity !== undefined);
+      return { stream, status: () => responseStatus };
+    };
+    const resolveReplacement = async (failedIdentity: string, signal?: AbortSignal) => {
+      for (let attempts = 0; attempts < 20; attempts++) {
+        signal?.throwIfAborted();
+        const liveScopedModels = normalizeScopedModels(getRootContext().scopedModels);
+        const identity = selectModelPreference(
+          liveScopedModels,
+          filteringEnabled(),
+          failedIdentity,
+          false,
+        );
+        if (!identity) return undefined;
+        const { provider, id: replacementId } = parseModelIdentity(identity);
+        const replacement = await resolveRuntimeModel(provider, replacementId, liveScopedModels);
+        const validated = selectModelPreference(
+          normalizeScopedModels(getRootContext().scopedModels),
+          filteringEnabled(),
+          failedIdentity,
+          false,
+        );
+        if (validated !== identity) continue;
+        await session.setModel(replacement);
+        const beforeRouting = selectModelPreference(
+          normalizeScopedModels(getRootContext().scopedModels),
+          filteringEnabled(),
+          failedIdentity,
+          false,
+        );
+        if (beforeRouting === identity) return replacement;
+      }
+      throw new Error(
+        `Subagent ${JSON.stringify(options.path)} model scope or credentials kept changing while selecting a failover; retry the turn.`,
+      );
+    };
+    session.agent.streamFunction = async (requestModel, context, streamOptions) => {
+      assertScopedRequestAuthorized(
+        modelIdentity(requestModel),
+        normalizeScopedModels(getRootContext().scopedModels),
+      );
+      if (modelPreferences === undefined)
+        return streamFunction(requestModel, context, streamOptions);
+      streamOptions?.signal?.throwIfAborted();
+      const first = await startModelAttempt(requestModel, context, streamOptions);
+      const outer = createAssistantMessageEventStream();
+      let attemptModel = requestModel;
+      void (async () => {
+        let attempt = first;
+        for (;;) {
+          let retryEvent: Extract<AssistantMessageEvent, { type: "error" }> | undefined;
+          let firstEvent = true;
+          for await (const event of attempt.stream) {
+            if (
+              firstEvent &&
+              event.type === "error" &&
+              isRoutableProviderFailure(event.error, attempt.status()) &&
+              !streamOptions?.signal?.aborted
+            ) {
+              retryEvent = event;
+              break;
+            }
+            firstEvent = false;
+            outer.push(event);
+          }
+          if (!retryEvent) return;
+          let replacement: Model<any> | undefined;
+          try {
+            replacement = await resolveReplacement(
+              modelIdentity(attemptModel),
+              streamOptions?.signal,
+            );
+          } catch (error) {
+            if (streamOptions?.signal?.aborted) {
+              outer.push(retryEvent);
+              return;
+            }
+            outer.push(retryEvent);
+            return;
+          }
+          if (!replacement) {
+            outer.push(retryEvent);
+            return;
+          }
+          streamOptions?.signal?.throwIfAborted();
+          const failedIdentity = modelIdentity(attemptModel);
+          attemptModel = replacement;
+          attempt = await startModelAttempt(replacement, context, streamOptions, failedIdentity);
+        }
+      })().catch((error) => {
+        const message = streamRuntimeError(attemptModel, error);
+        outer.push({ type: "error", reason: "error", error: message });
+      });
+      return outer;
+    };
     const restoreAppends = mailbox.wrapAppends(emitCheckpoint);
     const ensurePersistedSession = () => {
       if (session.sessionFile && existsSync(session.sessionFile)) return;

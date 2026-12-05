@@ -52,23 +52,36 @@ export function selectPreferredModel(
   type: { name: string; models?: unknown; model?: unknown },
   eligibleModels: readonly { model: { provider: string; id: string } }[],
   scopedModelFiltering = true,
+  preferenceFloor?: string,
+  includeFloor = true,
 ): string | undefined {
   const preferences = getModelPreferences(type);
   if (preferences === undefined) return undefined;
+  const floorIndex = preferenceFloor === undefined ? 0 : preferences.indexOf(preferenceFloor);
+  if (floorIndex < 0) {
+    throw new ModelPreferenceError(
+      `Agent type ${JSON.stringify(type.name)} has persisted model failover floor ${JSON.stringify(preferenceFloor)}, but that model is no longer in the current models list ${JSON.stringify(preferences)}. Restore the previous models configuration or start a new session.`,
+      scopedModelFiltering,
+    );
+  }
+  const startIndex = floorIndex + (includeFloor ? 0 : 1);
+  const candidates = preferences.slice(startIndex);
   const available = eligibleModels.map(({ model }) => modelIdentity(model));
-  for (const preference of preferences) {
+  for (const preference of candidates) {
     if (available.includes(preference)) return preference;
   }
-  const preferenceList = `[${preferences.join(", ")}]`;
+  const preferenceList = `[${candidates.join(", ")}]`;
   const availableList = available.length === 0 ? "(none)" : `[${available.join(", ")}]`;
+  const floorSuffix =
+    preferenceFloor === undefined ? "" : ` at or after failover floor ${preferenceFloor}`;
   if (!scopedModelFiltering) {
     throw new ModelPreferenceError(
-      `Agent type ${JSON.stringify(type.name)} prefers models ${preferenceList}, but none are available. Available models: ${availableList}. Update this agent type's models list.`,
+      `Agent type ${JSON.stringify(type.name)} prefers models ${preferenceList}${floorSuffix}, but none are available. Available models: ${availableList}. Update this agent type's models list or provider credentials.`,
       false,
     );
   }
   throw new ModelPreferenceError(
-    `Agent type ${JSON.stringify(type.name)} prefers scoped models ${preferenceList}, but none are available in /scoped-models. Available scoped models: ${availableList}. Update /scoped-models or this agent type's models list.`,
+    `Agent type ${JSON.stringify(type.name)} prefers scoped models ${preferenceList}${floorSuffix}, but none are available in /scoped-models. Available scoped models: ${availableList}. Update /scoped-models or this agent type's models list.`,
     true,
   );
 }

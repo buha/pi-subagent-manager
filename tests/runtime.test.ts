@@ -24,7 +24,7 @@ import {
   LEGACY_QUEUE_TYPE,
   MAILBOX_FIELD,
 } from "../src/orch/mailbox.ts";
-import { createDriverFactory } from "../src/orch/runtime.ts";
+import { createDriverFactory, isRoutableProviderFailure } from "../src/orch/runtime.ts";
 import type { AgentDriver, DriverEvent, DriverOptions, TranscriptSnapshot } from "../src/types.ts";
 import type {
   ModelSelectionMode,
@@ -50,6 +50,41 @@ const answer = (text: string): AssistantMessage => ({
     totalTokens: 2,
     cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
   },
+});
+
+test("provider failure classification requires verified HTTP envelopes", () => {
+  const failure = (errorMessage: string, extra: object = {}) => ({
+    ...answer(""),
+    ...extra,
+    stopReason: "error" as const,
+    errorMessage,
+  });
+  for (const text of [
+    "429 rate limit",
+    "503: provider unavailable",
+    "OpenAI API error (503): provider overloaded",
+    'Anthropic 401 {"error":{"type":"authentication_error"}}',
+    '{"error":{"code":503,"message":"service unavailable"}}',
+  ]) {
+    assert.equal(isRoutableProviderFailure(failure(text)), true, text);
+  }
+  assert.equal(isRoutableProviderFailure(failure("structured status", { status: 429 })), true);
+
+  for (const text of ["content policy violation", "tool schema invalid"]) {
+    assert.equal(isRoutableProviderFailure(failure(text), 503), false, `${text} (503)`);
+  }
+  for (const text of [
+    "internal extension failure code 500",
+    "internal extension failure status 500",
+    "timed out after 500 ms",
+    "500 ms elapsed while waiting for an extension",
+    "503 content policy violation",
+    "503 tool schema invalid",
+    "OpenAI API error (503): content policy violation",
+    '{"error":{"code":503,"message":"context length exceeded"}}',
+  ]) {
+    assert.equal(isRoutableProviderFailure(failure(text)), false, text);
+  }
 });
 
 const messageText = (message: unknown): string => {
@@ -1738,6 +1773,214 @@ test("isolated real SDK driver without credentials", async (t) => {
         next = answer("scope unrestricted again");
         await cached.prompt("prefer first available again");
         assertModel("runtime-other/backup");
+      },
+    );
+
+    await t.test(
+      "provider failover is branch-local, monotonic, pre-stream only, and survives restore",
+      async () => {
+        const preferences = [
+          "runtime-test/model/with/slashes",
+          "runtime-test/fallback",
+          "runtime-other/backup",
+        ];
+        setScopedModels(...preferences);
+        next = answer("fallback succeeded");
+        const fail = (status: number, text: string) => {
+          scripted = (stream) => {
+            const request = requests.at(-1)!;
+            const error = {
+              ...answer(""),
+              provider: request.model.provider,
+              model: request.model.id,
+              stopReason: "error" as const,
+              errorMessage: `${status} ${text}`,
+            };
+            stream.push({ type: "error", reason: "error", error });
+            stream.end(error);
+          };
+        };
+
+        const driver = await create(modelOptions("/root/failover-main", preferences));
+        const branchBeforeFailover = driver.sessionLeafId!;
+        const sessionFile = driver.sessionFile!;
+        fail(429, "rate_limit_exceeded");
+        const firstCall = requests.length;
+        await driver.prompt("one prompt, one provider retry");
+        assert.deepEqual(
+          requests.slice(firstCall).map(({ model }) => `${model.provider}/${model.id}`),
+          ["runtime-test/model/with/slashes", "runtime-test/fallback"],
+        );
+        assert.equal(countMessages(driver.snapshot(), "user", "one prompt, one provider retry"), 1);
+        assert.equal(driver.output(), "fallback succeeded");
+
+        next = answer("backup succeeded");
+        fail(401, "invalid_api_key");
+        const secondCall = requests.length;
+        await driver.prompt("next turn retries latest attempted floor");
+        assert.deepEqual(
+          requests.slice(secondCall).map(({ model }) => `${model.provider}/${model.id}`),
+          ["runtime-test/fallback", "runtime-other/backup"],
+        );
+        assert.equal(driver.output(), "backup succeeded");
+
+        const lastCandidatePrefs = ["runtime-test/model/with/slashes", "runtime-test/fallback"];
+        setScopedModels(...lastCandidatePrefs);
+        const lastCandidate = await create(
+          modelOptions("/root/failover-final-candidate", lastCandidatePrefs),
+        );
+        scripted = (firstStream) => {
+          const firstRequest = requests.at(-1)!;
+          const firstError = {
+            ...answer(""),
+            provider: firstRequest.model.provider,
+            model: firstRequest.model.id,
+            stopReason: "error" as const,
+            errorMessage: "503 provider unavailable",
+          };
+          firstStream.push({ type: "error", reason: "error", error: firstError });
+          firstStream.end(firstError);
+          scripted = (lastStream) => {
+            const lastRequest = requests.at(-1)!;
+            const lastError = {
+              ...answer(""),
+              provider: lastRequest.model.provider,
+              model: lastRequest.model.id,
+              stopReason: "error" as const,
+              errorMessage: "401 fallback authentication failed",
+            };
+            lastStream.push({ type: "error", reason: "error", error: lastError });
+            lastStream.end(lastError);
+          };
+        };
+        const finalFailureCall = requests.length;
+        await assert.rejects(
+          lastCandidate.prompt("final candidate fails"),
+          /fallback authentication failed/,
+        );
+        assert.deepEqual(
+          requests.slice(finalFailureCall).map(({ model }) => `${model.provider}/${model.id}`),
+          ["runtime-test/model/with/slashes", "runtime-test/fallback"],
+        );
+        next = answer("failed replacement remains floor");
+        const retriedCall = requests.length;
+        await lastCandidate.prompt("do not climb after final failure");
+        assert.equal(requests.length, retriedCall + 1);
+        assertModel("runtime-test/fallback");
+        setScopedModels(...preferences);
+
+        next = answer("floor stays at backup");
+        const thirdCall = requests.length;
+        await driver.prompt("never climb back up");
+        assert.equal(
+          `${requests.at(-1)!.model.provider}/${requests.at(-1)!.model.id}`,
+          "runtime-other/backup",
+        );
+        assert.equal(requests.length, thirdCall + 1);
+
+        const sibling = await create(modelOptions("/root/failover-sibling", preferences));
+        next = answer("sibling starts independently");
+        await sibling.prompt("separate floor");
+        assertModel("runtime-test/model/with/slashes");
+
+        const mainBranch = driver.sessionLeafId!;
+        driver.dispose();
+        next = answer("restored at final floor");
+        const restored = await create(
+          modelOptions("/root/failover-main", preferences, {
+            sessionFile,
+            sessionLeafId: mainBranch,
+          }),
+        );
+        await restored.prompt("restored floor");
+        assertModel("runtime-other/backup");
+
+        restored.dispose();
+        next = answer("pre-failover branch is independent");
+        const oldBranch = await create(
+          modelOptions("/root/failover-main", preferences, {
+            sessionFile,
+            sessionLeafId: branchBeforeFailover,
+          }),
+        );
+        await oldBranch.prompt("branch without marker");
+        assertModel("runtime-test/model/with/slashes");
+
+        await assert.rejects(
+          create(
+            modelOptions("/root/failover-main", preferences.slice(0, 2), {
+              sessionFile,
+              sessionLeafId: mainBranch,
+            }),
+          ),
+          /persisted model failover floor[\s\S]*runtime-other\/backup[\s\S]*Restore/,
+        );
+        setScopedModels("runtime-test/model/with/slashes");
+        await assert.rejects(
+          create(
+            modelOptions("/root/failover-main", preferences, {
+              sessionFile,
+              sessionLeafId: mainBranch,
+            }),
+          ),
+          /at or after failover floor runtime-other\/backup/,
+        );
+        restoreScope();
+      },
+    );
+
+    await t.test(
+      "provider failover ignores partial, internal, and request/policy errors",
+      async () => {
+        setScopedModels(
+          "runtime-test/model/with/slashes",
+          "runtime-test/fallback",
+          "runtime-other/backup",
+        );
+        const preferences = ["runtime-test/model/with/slashes", "runtime-test/fallback"];
+        const scriptedError = (partial: boolean, message: string) => {
+          scripted = (stream) => {
+            const request = requests.at(-1)!;
+            const error = {
+              ...answer(partial ? "partial" : ""),
+              provider: request.model.provider,
+              model: request.model.id,
+              stopReason: "error" as const,
+              errorMessage: message,
+            };
+            if (partial) stream.push({ type: "start", partial: error });
+            stream.push({ type: "error", reason: "error", error });
+            stream.end(error);
+          };
+        };
+
+        const internal = await create(modelOptions("/root/failover-internal", preferences));
+        scriptedError(false, "internal extension failure");
+        const internalCalls = requests.length;
+        await assert.rejects(internal.prompt("internal"), /internal extension failure/);
+        assert.equal(requests.length, internalCalls + 1);
+
+        const requestError = await create(modelOptions("/root/failover-request", preferences));
+        scriptedError(false, "400 context length exceeded");
+        const requestCalls = requests.length;
+        await assert.rejects(requestError.prompt("context"), /context length exceeded/);
+        assert.equal(requests.length, requestCalls + 1);
+
+        const partial = await create(modelOptions("/root/failover-partial", preferences));
+        scriptedError(true, "503 provider failed after output");
+        const partialCalls = requests.length;
+        await partial.prompt("partial");
+        assert.ok(requests.length > partialCalls);
+        assert.deepEqual(
+          [
+            ...new Set(
+              requests.slice(partialCalls).map(({ model }) => `${model.provider}/${model.id}`),
+            ),
+          ],
+          ["runtime-test/model/with/slashes"],
+        );
+        assert.equal(countMessages(partial.snapshot(), "user", "partial"), 1);
+        restoreScope();
       },
     );
 
