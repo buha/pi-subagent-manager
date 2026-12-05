@@ -13,6 +13,21 @@ Generated from version tags and merged GitHub pull requests. Do not edit this fi
 
 **Full Changelog**: https://github.com/championswimmer/pi-subagent-manager/compare/v0.30.0...v1.0.0
 
+### [v1.17.0](https://github.com/championswimmer/pi-subagent-manager/releases/tag/v1.17.0) — Minor release (2026-12-05)
+
+<!-- Release notes generated using configuration in .github/release.yml at v1.17.0 -->
+
+#### What's Changed
+##### Merged pull requests
+* fix: show live subagent cost in footer while agents run by @shivanandasai-altir in https://github.com/championswimmer/pi-subagent-manager/pull/100
+* Propagate root shell settings to subagent runtime sessions by @championswimmer in https://github.com/championswimmer/pi-subagent-manager/pull/111
+* fix: add runtime model failover by @championswimmer in https://github.com/championswimmer/pi-subagent-manager/pull/112
+
+#### New Contributors
+* @shivanandasai-altir made their first contribution in https://github.com/championswimmer/pi-subagent-manager/pull/100
+
+**Full Changelog**: https://github.com/championswimmer/pi-subagent-manager/compare/v1.16.0...v1.17.0
+
 ### [v1.16.0](https://github.com/championswimmer/pi-subagent-manager/releases/tag/v1.16.0) — Minor release (2026-11-29)
 
 <!-- Release notes generated using configuration in .github/release.yml at v1.16.0 -->
