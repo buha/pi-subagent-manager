@@ -55,10 +55,10 @@ How much the main model is encouraged to delegate.
 
 Controls the subagent status display above the input box. Choose **Status Widget** in `/agents` settings and save with **Ctrl+S**.
 
-| Option             | Display |
-| ------------------ | ------- |
-| `full` (default)   | A compact tree with one row per agent, task/state, metrics and navigation hints. |
-| `minimal`          | One line of theme-colored status counts plus cumulative input `↑` / output `↓` tokens for agents currently starting or running. |
+| Option           | Display                                                                                                                         |
+| ---------------- | ------------------------------------------------------------------------------------------------------------------------------- |
+| `full` (default) | A compact tree with one row per agent, task/state, metrics and navigation hints.                                                |
+| `minimal`        | One line of theme-colored status counts plus cumulative input `↑` / output `↓` tokens for agents currently starting or running. |
 
 Minimal mode groups starting agents with running agents and excludes the main conversation. Token totals exclude completed, stopped, failed and paused agents. The fullscreen tree remains available via `/agents tree` in either mode. Arrow keys at the draft edge walk a fixed line: **tree ← full ← minimal**. With **Full** configured, all three states are reachable: **Right (→)** at the end of the main draft (or in an empty input) collapses full to the one-line minimal view for this session only, without saving preferences; **Left (←)** at the start of the draft first returns minimal to full, and from full opens the tree (only while agents are starting or running). With **Minimal** configured the line is just **tree ← minimal**: Left opens the tree, and Right does nothing because minimal is already the right edge. In the fullscreen tree, **Right** on a leaf row (after folds and descents are exhausted) closes the tree and returns to the widget (full, or minimal if configured). Session startup/switch/reload restores the configured mode.
 
@@ -74,14 +74,14 @@ All six bundled agents have [role-specific icons](default-agents.md#nerd-font-ic
 
 Choose a loader in `/agents` settings and save with **Ctrl+S**, or set `loaderStyle` in your settings file:
 
-| Style | Setting | Running frames | Requires Nerd Font |
-| --- | --- | --- | --- |
-| Circle | `circle` (saved default) | Circle slices | Yes |
-| Braille | `braille` | ⠋ ⠙ ⠹ ⠸ ⠼ ⠴ ⠦ ⠧ ⠇ ⠏ | No (standard Unicode, not ASCII) |
-| Hourglass | `hourglass` | Hourglass stages | Yes |
-| ASCII | `ascii` | `\| / - \\` | No |
-| ASCII Star | `ascii-star` | `+ x *` | No |
-| ASCII Pulse | `ascii-pulse` | `= * -` | No |
+| Style       | Setting                  | Running frames      | Requires Nerd Font               |
+| ----------- | ------------------------ | ------------------- | -------------------------------- |
+| Circle      | `circle` (saved default) | Circle slices       | Yes                              |
+| Braille     | `braille`                | ⠋ ⠙ ⠹ ⠸ ⠼ ⠴ ⠦ ⠧ ⠇ ⠏ | No (standard Unicode, not ASCII) |
+| Hourglass   | `hourglass`              | Hourglass stages    | Yes                              |
+| ASCII       | `ascii`                  | `\| / - \\`         | No                               |
+| ASCII Star  | `ascii-star`             | `+ x *`             | No                               |
+| ASCII Pulse | `ascii-pulse`            | `= * -`             | No                               |
 
 With **[labs] Nerd Font icons** off, the picker shows only Braille and ASCII palettes. With it on, all palettes are available. Saved Circle/Hourglass preferences render as ASCII while Nerd Fonts are off, without changing the saved preference. ASCII palettes use `+`, `=`, `!`, and `#` for completed, paused, failed, and stopped states. The compact ASCII animations are inspired by [cli-spinners](https://github.com/sindresorhus/cli-spinners/blob/main/spinners.json) (`line`, `star2`, and `toggle13`).
 
@@ -91,11 +91,11 @@ The loader picker shows each available family's running animation frames and com
 
 Open **Footer display** in `/agents settings` to choose the location, display value, and icon, then return and save. The stable ID/key is **`subagent_cost`**.
 
-| Value | Output |
-| --- | --- |
-| `pi-footer-status` (default) | Publishes `💵 $0.0000` via Pi’s `setStatus` API. In `/footer`, add **Extension Status** and pick **`subagent_cost`** from the status-key selector. |
-| `pi-footer-event` | Emits `pi-footer:update-widget` with `widgetId: "subagent_cost"`. Add **Pi Event Value**, enter **Widget ID** manually, and enable **Raw value only**. Event IDs do not appear in the status selector. Without an extension providing `/footer`, preserves the fallback footer, using the selected value/icon. |
-| `pi-status` | **Replace Pi status**: sets the manager’s Pi status to `Subagents: 💵 $0.0000` or `Total: 💵 $0.0000`; no pi-footer events or custom footer. |
+| Value                        | Output                                                                                                                                                                                                                                                                                                         |
+| ---------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `pi-footer-status` (default) | Publishes `💵 $0.0000` via Pi’s `setStatus` API. In `/footer`, add **Extension Status** and pick **`subagent_cost`** from the status-key selector.                                                                                                                                                             |
+| `pi-footer-event`            | Emits `pi-footer:update-widget` with `widgetId: "subagent_cost"`. Add **Pi Event Value**, enter **Widget ID** manually, and enable **Raw value only**. Event IDs do not appear in the status selector. Without an extension providing `/footer`, preserves the fallback footer, using the selected value/icon. |
+| `pi-status`                  | **Replace Pi status**: sets the manager’s Pi status to `Subagents: 💵 $0.0000` or `Total: 💵 $0.0000`; no pi-footer events or custom footer.                                                                                                                                                                   |
 
 Both status modes use the same public Pi status API: third-party footers may also display Pi status-only output. These modes never replace your footer. **Display value** (`costValue`) is independent of location: `subagents` (default) shows settled subagent-only USD; `total` adds the main session’s cost. In all modes, running subagent costs settle on completion, pause, stop, or failure. Values publish on session start/reload, immediately when a subagent starts (even at zero), after settlement/settings changes, and when main-session turns end. Switching locations clears the previous output; shutdown clears the published value.
 
@@ -158,10 +158,10 @@ Experimental, **off by default**. A small model of your choice writes a **one-li
 
 Open **[labs] Housekeeping model** in `/agents settings` and set two things, then save with **Ctrl+S**:
 
-| Key | Meaning |
-| --- | --- |
-| `housekeepingEnabled` | The opt-in toggle (`false` by default). |
-| `housekeepingModel` | `provider/model-id` of the housekeeping model, or `""` for none. |
+| Key                   | Meaning                                                          |
+| --------------------- | ---------------------------------------------------------------- |
+| `housekeepingEnabled` | The opt-in toggle (`false` by default).                          |
+| `housekeepingModel`   | `provider/model-id` of the housekeeping model, or `""` for none. |
 
 Pick the model in the dialog's searchable picker. It lists **scoped models first** (the main session's `/scoped-models`), then **every other available model** (any model with working credentials). A small, fast, inexpensive model is usually enough. Turning **Summaries** Off keeps the chosen model for later; **No model** clears it. Both keys follow the normal Global / Current Project layering, and the dots show where each is saved.
 
@@ -196,15 +196,21 @@ Which model an agent gets when its session starts.
 - Switching modes doesn't change already-open sessions.
 - Legacy `scopedModelFiltering: true` → `pick-first-scoped`; `false` → `pick-first-available`.
 
+**Provider failover.** In either Pick First mode, an ordered `models` list is also a failover list. If a provider terminates its request directly with a recognized 4xx/5xx client/provider error before emitting `start`, the same normalized provider request is tried with the next eligible entry. Prompts, tools, queued mail, and completed stream content are never replayed, and a stream that has already started is never switched after partial output. Recognized failures include unavailable models, authentication, quota/rate-limit, and provider overload/server responses; arbitrary internal errors and context, input, tool-schema, moderation, safety, or policy failures do not trigger failover.
+
+Failover is sticky for that retained child transcript branch only. Once a replacement attempt starts, its preference position becomes a monotonic floor: later turns and restores start at that position or later, never at an earlier model, including after another replacement fails. Scope and credentials are rechecked immediately before each provider request, so drift can skip forward but cannot move above the floor. Siblings and the main session keep independent routing.
+
+Use Current and types without `models` have no failover list. Restoring a branch after changing/removing the model recorded in its failover marker fails clearly instead of silently climbing upward; restore the previous `models` configuration or start a new session.
+
 ## Tool Filtering (`toolFiltering`)
 
 How the type's `tools.allow` / `tools.block` lists are applied.
 
-| Option                                               | What it does                                                     | Use when                                  |
-| ---------------------------------------------------- | ---------------------------------------------------------------- | ----------------------------------------- |
-| `allowed` — **Allowed (except blocked)**               | Only `allow` tools, minus `block`. Empty/missing `allow` = no tools. | Least privilege. Recommended.             |
-| `all-except-blocked` — **All except blocked** (default) | Ignores `allow`; everything except `block`.                        | Your definitions only list what to forbid. |
-| `all` — **All**                                      | Ignores both lists.                                               | Trusted local experiments.                |
+| Option                                                  | What it does                                                         | Use when                                   |
+| ------------------------------------------------------- | -------------------------------------------------------------------- | ------------------------------------------ |
+| `allowed` — **Allowed (except blocked)**                | Only `allow` tools, minus `block`. Empty/missing `allow` = no tools. | Least privilege. Recommended.              |
+| `all-except-blocked` — **All except blocked** (default) | Ignores `allow`; everything except `block`.                          | Your definitions only list what to forbid. |
+| `all` — **All**                                         | Ignores both lists.                                                  | Trusted local experiments.                 |
 
 - "All" includes child-local built-in and manager tools plus the main session's registered non-hidden tools. Exact-name allow/block lists apply to this inventory.
 - Inherited tools retain exposure and active status. Deferred/codemode tools are discoverable through child-local codemode when permitted; direct tools remain model-facing when active.
