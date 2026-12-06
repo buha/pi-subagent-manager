@@ -2502,8 +2502,8 @@ test("isolated real SDK driver without credentials", async (t) => {
 
     await t.test("invalid model/tool/storage policies fail closed", async () => {
       await assert.rejects(
-        factory(options({ type: { ...options().type, model: "bad" } })),
-        /provider\/model-id/,
+        factory(options({ type: { ...options().type, model: "bad id" } })),
+        /provider\/model-id or provider/,
       );
       await assert.rejects(
         factory(options({ type: { ...options().type, tools: { allow: ["missing"] } } })),

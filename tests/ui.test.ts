@@ -983,7 +983,7 @@ test("external invalid edit restores draft, reports diagnostics, and restarts TU
       process.env.VISUAL = quote([
         process.execPath,
         "-e",
-        'require("node:fs").writeFileSync(process.argv[1], "---\\nname: bad\\ndescription: bad\\nmodel: invalid\\n---\\nchanged")',
+        'require("node:fs").writeFileSync(process.argv[1], "---\\nname: bad\\ndescription: bad\\nmodel: bad model\\n---\\nchanged")',
       ]);
       const original = await readFile(file, "utf8");
       const { ctx, diagnostics, driver } = editorContext(root, [

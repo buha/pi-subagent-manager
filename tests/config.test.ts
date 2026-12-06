@@ -97,7 +97,7 @@ test("parser rejects malformed frontmatter and invalid field values", () => {
   for (const name of ["../escape", "a/b", '""', "null", "123", "a.b"])
     assert.throws(() => parseAgentType(markdown("", name)), /name/);
   for (const extra of [
-    "model: model-only\n",
+    "model: model only\n",
     "models: provider/model\n",
     "models: []\n",
     "models:\n  - provider/model\n  - provider/model\n",

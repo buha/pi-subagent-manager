@@ -1,8 +1,9 @@
 const MODEL_IDENTITY = /^[^\s/]+\/[^\s]+$/;
+const PROVIDER_ONLY = /^[^\s/]+$/;
 
 function validateModelPreference(value: unknown, label: string): string {
-  if (typeof value !== "string" || !MODEL_IDENTITY.test(value))
-    throw new Error(`${label} must be provider/model-id`);
+  if (typeof value !== "string" || (!MODEL_IDENTITY.test(value) && !PROVIDER_ONLY.test(value)))
+    throw new Error(`${label} must be provider/model-id or provider`);
   return value;
 }
 
@@ -69,6 +70,10 @@ export function selectPreferredModel(
   const available = eligibleModels.map(({ model }) => modelIdentity(model));
   for (const preference of candidates) {
     if (available.includes(preference)) return preference;
+    if (PROVIDER_ONLY.test(preference)) {
+      const match = eligibleModels.find(({ model }) => model.provider === preference);
+      if (match) return modelIdentity(match.model);
+    }
   }
   const preferenceList = `[${candidates.join(", ")}]`;
   const availableList = available.length === 0 ? "(none)" : `[${available.join(", ")}]`;

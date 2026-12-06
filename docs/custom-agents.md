@@ -80,7 +80,7 @@ thinkingLevel: high
 icon: "\uf002"
 models:
   - anthropic/claude-sonnet-4-6
-  - openai/gpt-5
+  - local-8001
 tools:
   allow: [read, grep, find, ls, agent_update, agent_pause]
 ---
@@ -101,7 +101,7 @@ Ask the main model to use it: _"spawn an api-scout at `stripe-webhooks` to check
 | ------------------ | -------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `name`             | yes      | Type name used in `agent_spawn`                                                                                                                                     |
 | `description`      | yes      | Shown to the parent model so it knows when to pick this type                                                                                                        |
-| `models`           | no       | Ordered `provider/model-id` preferences. How they're used depends on [Model Picking](settings.md#model-picking-modelselection). Omit to inherit the parent's model. |
+| `models`           | no       | Ordered preferences, either `provider/model-id` or a bare `provider` (matches ANY model currently served by that provider — useful for local servers where the loaded model changes). How they're used depends on [Model Picking](settings.md#model-picking-modelselection). Omit to inherit the parent's model. |
 | `thinkingLevel`    | no       | `off`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`. Clamped to what the model supports.                                                                      |
 | `tools`            | no       | `allow` / `block` lists of exact tool names. Applied per [Tool Filtering](settings.md#tool-filtering-toolfiltering).                                                |
 | `color`            | no       | pi semantic color (`accent`, `success`, `warning`, `error`, `muted`, `dim`) for the type pill and path. Default `accent`.                                           |
