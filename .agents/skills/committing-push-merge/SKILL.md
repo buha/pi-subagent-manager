@@ -13,7 +13,7 @@ description: Run when the user says commit and push, publish, or merge. It runs 
 4. merge that PR with `gh pr merge --squash`;
 5. update the local default branch to the merged result.
 
-We use PRs so the changelog is updated: `.github/scripts/changelog.ts` builds release notes from merged PRs. So never push or commit directly to the default branch, and never merge locally. Run tests locally; don't wait for CI and never use `--admin`/`--auto` or bypass branch protections.
+We use PRs and conventional commit titles (`feat:`, `fix:`, `docs:`, etc.) so `git-cliff` builds clean release notes and `CHANGELOG.md` entries. Never push or commit directly to the default branch, and never merge locally. Run tests locally; don't wait for CI and never use `--admin`/`--auto` or bypass branch protections.
 
 ## Run it
 
