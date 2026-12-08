@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { subagentPrompt } from "../src/orch/prompt.ts";
+import { delegationGuidance, subagentPrompt } from "../src/orch/prompt.ts";
 import { DEFAULT_MANAGER_SETTINGS } from "../src/prefs/settings.ts";
 
 test("off produces no subagent system prompt", () => {
@@ -24,4 +24,11 @@ test("root delegation guidance reflects the depth limit", () => {
     subagentPrompt({ ...DEFAULT_MANAGER_SETTINGS, maxLevels: 1 })!,
     /cannot spawn any more subagents/,
   );
+});
+
+test("child delegation guidance never promises spawning without the spawn tools", () => {
+  assert.match(delegationGuidance(true), /may spawn subagents of your own if useful/);
+  assert.match(delegationGuidance(true, false), /tools do not include agent_spawn/);
+  assert.doesNotMatch(delegationGuidance(true, false), /may spawn/);
+  assert.match(delegationGuidance(false, false), /cannot spawn any more subagents/);
 });
