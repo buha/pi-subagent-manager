@@ -2,7 +2,67 @@ import { Type } from "typebox";
 import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
 import type { ThreadManager } from "./manager.ts";
 import { ModelPreferenceError } from "../prefs/models.ts";
-import type { AgentType, ResolvedAgentSettings, ThreadView } from "../types.ts";
+import { parseThinkingLevel, type ModelListing } from "../prefs/model-match.ts";
+import type {
+  AgentType,
+  ResolvedAgentSettings,
+  ThreadSettingsOverride,
+  ThreadView,
+} from "../types.ts";
+
+/** Type used when agent_spawn omits one: inherits everything, restricts nothing. */
+export const DEFAULT_AGENT_TYPE = "general";
+
+/** Built-in fallback for DEFAULT_AGENT_TYPE when no user/project/bundled type has that name. */
+export function defaultAgentType(): AgentType {
+  return {
+    name: DEFAULT_AGENT_TYPE,
+    description:
+      "General-purpose agent with the parent's tools. Use when no specialised type fits, or with an explicit model/thinking.",
+    systemPrompt:
+      "You are a general-purpose subagent. Do the assigned task with the tools you have, then return a concise final answer with what you did, what you found and anything left open.",
+  };
+}
+
+export function withDefaultType(types: AgentType[]): AgentType[] {
+  return types.some((type) => type.name === DEFAULT_AGENT_TYPE)
+    ? types
+    : [...types, defaultAgentType()];
+}
+
+export interface ModelLookup {
+  list(): ModelListing[];
+  /** Loose phrase to exact provider/model-id; throws with candidates when ambiguous. */
+  resolve(query: string): string;
+}
+
+const modelParam = Type.Optional(
+  Type.String({
+    minLength: 1,
+    description:
+      'Model for this agent. Exact provider/model-id, or a loose phrase the user said ("qwen4", "local qwen", "opus", "8001"). Resolved against available models; an ambiguous phrase fails with the candidates so you can pick or ask. Omit to use the type\'s/parent\'s model.',
+  }),
+);
+const thinkingParam = Type.Optional(
+  Type.String({
+    minLength: 1,
+    description:
+      "Thinking/effort level: off, minimal, low, medium, high, xhigh or max (loose forms like med, extra high are accepted). Clamped to what the model supports. Omit to use the type's/parent's level.",
+  }),
+);
+
+function settingsOverride(
+  params: { model?: string; thinking?: string },
+  models: ModelLookup | undefined,
+): ThreadSettingsOverride {
+  const override: ThreadSettingsOverride = {};
+  if (params.model !== undefined) {
+    if (!models) throw new Error("Model selection is unavailable in this context");
+    override.model = models.resolve(params.model);
+  }
+  if (params.thinking !== undefined) override.thinkingLevel = parseThinkingLevel(params.thinking);
+  return override;
+}
 
 const path = Type.String({ description: "Absolute agent path, or name relative to the caller" });
 const text = Type.String({ minLength: 1 });
@@ -24,6 +84,7 @@ export function agentTools(
   caller: string,
   getTypes: () => AgentType[],
   resolveSettings: (type: AgentType) => ResolvedAgentSettings,
+  models?: ModelLookup,
 ): ToolDefinition[] {
   const threads = () => getManager().scope(caller);
   const make = (
@@ -81,14 +142,18 @@ export function agentTools(
     ),
     make(
       "agent_spawn",
-      "Spawn a named child. The lexical parent, NOT the caller, supplies a context snapshot. /root is the main thread; independent roots have no inherited context. Foreground waits by default; wait:false runs detached: when it completes, fails or is stopped, you receive a message event that wakes you, so do not poll. Optional timeoutMs (30000–300000; none if unset): if the child is still running after that many ms you receive an event with its status, elapsed time, tokens and recent output (the child is NOT stopped; you decide whether to wait, steer, stop it or re-arm with agent_steer timeoutMs). For parallel work, spawn every independent sibling with wait:false before calling agent_wait; child agents with delegation tools should do the same. Existing paths are retained and can be resumed with agent_steer. Use agent_types to discover current types.",
+      'Spawn a named child. type is optional (default "general": inherits model, thinking and tools). Pass model and/or thinking to choose them per agent, e.g. the user asking for "a qwen4 agent on medium effort" is {model:"qwen4", thinking:"medium"}. The lexical parent, NOT the caller, supplies a context snapshot. /root is the main thread; independent roots have no inherited context. Foreground waits by default; wait:false runs detached: when it completes, fails or is stopped, you receive a message event that wakes you, so do not poll. Optional timeoutMs (30000–300000; none if unset): if the child is still running after that many ms you receive an event with its status, elapsed time, tokens and recent output (the child is NOT stopped; you decide whether to wait, steer, stop it or re-arm with agent_steer timeoutMs). For parallel work, spawn every independent sibling with wait:false before calling agent_wait; child agents with delegation tools should do the same. Existing paths are retained and can be resumed with agent_steer. Use agent_types to discover current types.',
       Type.Object({
         path: Type.String({
           description:
             "Task-based kebab-case path, not the agent type (e.g. /root/controller-security-research), or a task name relative to the caller",
         }),
-        type: text,
+        type: Type.Optional(
+          Type.String({ minLength: 1, description: `Agent type; default ${DEFAULT_AGENT_TYPE}` }),
+        ),
         task: text,
+        model: modelParam,
+        thinking: thinkingParam,
         wait: Type.Optional(Type.Boolean()),
         timeoutMs: Type.Optional(
           Type.Integer({
@@ -99,7 +164,96 @@ export function agentTools(
           }),
         ),
       }),
-      async (params, signal) => result(compact(await threads().spawn(params, signal))),
+      async (params, signal) => {
+        const { model: _model, thinking: _thinking, ...rest } = params;
+        // "launch a qwen4 agent": a type that names no type but resolves as a model is a model.
+        if (
+          params.type !== undefined &&
+          params.model === undefined &&
+          models &&
+          !withDefaultType(getTypes()).some((type) => type.name === params.type)
+        ) {
+          let asModel: string | undefined;
+          try {
+            asModel = models.resolve(params.type);
+          } catch {
+            asModel = undefined;
+          }
+          if (asModel) {
+            params = { ...params, type: DEFAULT_AGENT_TYPE, model: asModel };
+            rest.type = DEFAULT_AGENT_TYPE;
+          }
+        }
+        return result(
+          compact(
+            await threads().spawn(
+              {
+                ...rest,
+                type: params.type ?? DEFAULT_AGENT_TYPE,
+                ...settingsOverride(params, models),
+              },
+              signal,
+            ),
+          ),
+        );
+      },
+    ),
+    make(
+      "agent_models",
+      "List models a child can use: provider/model-id, display name, local endpoint (host:port), reasoning support, and whether it is in /scoped-models or the root's current model. Optional query filters with the same loose matching agent_spawn uses for model.",
+      Type.Object({ query: Type.Optional(Type.String({ minLength: 1 })) }),
+      (params) => {
+        if (!models) throw new Error("Model listing is unavailable in this context");
+        let entries = models.list();
+        if (params.query) {
+          const words: string[] = params.query.toLowerCase().split(/\s+/).filter(Boolean);
+          const squash = (text: string) => text.toLowerCase().replace(/[^a-z0-9]+/g, "");
+          entries = entries.filter((entry) => {
+            const text = [
+              entry.model,
+              entry.name ?? "",
+              entry.endpoint ?? "",
+              entry.local ? "local" : "",
+            ]
+              .join(" ")
+              .toLowerCase();
+            return words.every(
+              (word) => text.includes(word) || squash(text).includes(squash(word)),
+            );
+          });
+        }
+        const line = (entry: ModelListing) =>
+          [
+            entry.model,
+            entry.name ? `"${entry.name}"` : "",
+            entry.local ? `local ${entry.endpoint ?? ""}`.trim() : "",
+            entry.reasoning ? "thinking" : "",
+            entry.scoped ? "scoped" : "",
+            entry.current ? "current" : "",
+          ]
+            .filter(Boolean)
+            .join("  ");
+        return {
+          content: [
+            { type: "text" as const, text: entries.map(line).join("\n") || "No matching models." },
+          ],
+          details: entries,
+        };
+      },
+    ),
+    make(
+      "agent_configure",
+      "Change a descendant's model and/or thinking level. A running agent switches from its next model request; an idle one uses the new settings when resumed with agent_steer. Same loose model phrases as agent_spawn.",
+      Type.Object({ path, model: modelParam, thinking: thinkingParam }),
+      async (params) => {
+        const service = threads();
+        if (!service.configure) throw new Error("agent_configure is unavailable in this context");
+        if (params.model === undefined && params.thinking === undefined)
+          throw new Error("Provide model, thinking, or both");
+        return result(
+          compact(await service.configure(params.path, settingsOverride(params, models))),
+        );
+      },
     ),
     make(
       "agent_wait",

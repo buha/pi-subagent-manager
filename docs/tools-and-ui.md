@@ -11,7 +11,9 @@ The allow/block tool picker lists session tools flat, except MCP tools named `mc
 | Tool           | Purpose                                              |
 | -------------- | ---------------------------------------------------- |
 | `agent_types`  | Names, descriptions, resolved models and thinking    |
-| `agent_spawn`  | Start `{path, type, task, wait?, timeoutMs?}`. Waits by default. |
+| `agent_spawn`  | Start `{path, type?, task, model?, thinking?, wait?, timeoutMs?}`. Waits by default. |
+| `agent_models` | Models a child can use, with local endpoint and scope markers; optional `query` |
+| `agent_configure` | Change `{path, model?, thinking?}` of a running or idle descendant |
 | `agent_wait`   | Wait for settlement; optional `timeoutMs`            |
 | `agent_steer`  | Send `{path, message?, timeoutMs?}`; queues/resumes and/or re-arms timeout|
 | `agent_status` | Inspect one path or list visible threads             |
@@ -44,6 +46,8 @@ Child progress and completion notifications are retained in the main agent's con
 
 - Launch **all independent siblings with `wait: false`, then wait**. Spawning one foreground child and waiting before the next is sequential.
 - Nesting works the same way: `/root` launches `team-a` and `team-b`; each launches its own workers.
+- `type` defaults to `general`: a built-in type with no model list and no tool limits, used unless a user or project type has that name. A `type` that names no type but resolves as a model phrase is treated as `general` with that model, so "launch a qwen4 agent" works even when the model is called `local-8001/unsloth/Qwen4-35B-A3B-GGUF:UD-Q4_K_M`.
+- `model` takes an exact `provider/model-id` or a loose phrase (see the README). An explicit model is pinned on the thread: it beats the type's `models`, the model selection setting and `/scoped-models`, it has no failover chain, and it survives resume and reload. `thinking` accepts the pi levels and loose forms such as `med` or `extra high`, and is clamped per model.
 - Only `architect` delegates among bundled types. A custom coordinator needs `agent_spawn` and `agent_wait` in `tools.allow`.
 - Limits are shared across the tree — see [settings](settings.md#max-levels-maxlevels).
 

@@ -46,6 +46,22 @@ Or start an agent yourself:
 
 The **Agents** widget above the input shows what's running. Open `/agents tree`, select an agent, and press **Enter** to watch it. Type in the **Steer** input to give it more direction or resume it after it finishes. Results also return to the main agent.
 
+### Pick a model and effort per agent
+
+No agent type is needed to choose a model. Say it in plain language:
+
+> Launch a qwen4 agent on medium effort to profile the parser.
+
+The main agent passes `model: "qwen4"` and `thinking: "medium"` to `agent_spawn`. The model phrase is matched against every model pi can use: provider, model id, display name, endpoint `host:port`, and a `local` tag for models served from this machine or the LAN (llama.cpp, Ollama, LM Studio and similar). So `qwen4`, `local qwen`, `opus` and `8001` all work as long as they pick out one model. If a phrase matches more than one, the spawn fails with the list of candidates so the agent can choose or ask you. A tie goes to the model in `/scoped-models`, then the current model.
+
+Pin phrases you use often in `~/.pi/agent/subagent-manager/model-aliases.json` (or `.pi/subagent-manager/model-aliases.json` in a project). Values are model phrases too, so they keep working when a local server loads a different quantisation:
+
+```json
+{ "qwen4": "local qwen4", "big": "anthropic/claude-opus-5" }
+```
+
+Change a running or finished agent later with `agent_configure` ("switch the parser agent to high effort"). A running agent switches on its next model request. `agent_models` lists the models an agent can use. An explicitly chosen model overrides the type's model list, the model selection setting and `/scoped-models`. Effort is clamped to what the model supports.
+
 ### Bundled agents
 
 | Agent        | Use it for                              |

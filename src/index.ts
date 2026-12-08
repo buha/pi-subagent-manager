@@ -29,7 +29,7 @@ import {
 import { createInheritedToolSource } from "./orch/inherited-tools.ts";
 import { subagentPrompt } from "./orch/prompt.ts";
 import { ChecklistMetaMirror, checklistStatus } from "./orch/checklist-integration.ts";
-import { agentTools } from "./orch/tools.ts";
+import { agentTools, DEFAULT_AGENT_TYPE, defaultAgentType } from "./orch/tools.ts";
 import { agentStartupList, editAgentTypes, updateWidget } from "./ui/ui.ts";
 import { canOpenDialog, dialogMenu } from "./ui/dialog.ts";
 import type { ThreadActivity, ThreadEvent, ThreadView } from "./types.ts";
@@ -581,6 +581,10 @@ export default function piSubagent(pi: ExtensionAPI): void {
       path,
       () => store.list(),
       (type) => driverFactory.resolveAgentSettings(type, path),
+      {
+        list: () => driverFactory.listModels(),
+        resolve: (query) => driverFactory.resolveModel(query),
+      },
     );
   const rootTools = toolsFor("/root");
   let toolsEnabled: boolean | undefined;
@@ -748,7 +752,10 @@ export default function piSubagent(pi: ExtensionAPI): void {
       rootContextEntries: () =>
         inheritedContextEntries(requireContext().sessionManager.getBranch()),
       rootHistory: () => readHistory(requireContext().sessionManager.getBranch()),
-      getType: (name) => store.get(name),
+      getType: (name) =>
+        name === DEFAULT_AGENT_TYPE && !store.list().some((type) => type.name === name)
+          ? defaultAgentType()
+          : store.get(name),
       toolsFor,
       onEventError: (error, event) => {
         const message = error instanceof Error ? error.message : String(error);

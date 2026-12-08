@@ -9,6 +9,7 @@ import type {
   SavedThread,
   SavedThreadView,
   ThreadService,
+  ThreadSettingsOverride,
   ThreadEvent,
   ThreadActivity,
   ThreadView,
@@ -16,6 +17,7 @@ import type {
   TranscriptObservation,
   TranscriptSnapshot,
 } from "../types.ts";
+import { THINKING_LEVELS } from "../types.ts";
 import { immutableTranscriptValue } from "./transcript.ts";
 import { canonicalPath, inheritContext, isDescendant, parentPath } from "./paths.ts";
 import { DEFAULT_MANAGER_SETTINGS, type ManagerSettings } from "../prefs/settings.ts";
@@ -176,6 +178,7 @@ export class ThreadManager {
       observeTranscript: (path, listener) => this.observeTranscript(caller, path, listener),
       spawn: (args, signal) => this.spawn(caller, args, signal),
       steer: (path, message, timeoutMs) => this.steer(caller, path, message, timeoutMs),
+      configure: (path, settings) => this.configure(caller, path, settings),
       wait: (path, timeoutMs, signal) => this.wait(caller, path, timeoutMs, signal),
       update: (message) => this.update(caller, message),
       pause: (reason, wakeParent) => this.pause(caller, reason, wakeParent),
@@ -306,11 +309,18 @@ export class ThreadManager {
 
   async spawn(
     caller: string,
-    args: { path: string; type: string; task: string; wait?: boolean; timeoutMs?: number },
+    args: {
+      path: string;
+      type: string;
+      task: string;
+      wait?: boolean;
+      timeoutMs?: number;
+    } & ThreadSettingsOverride,
     signal?: AbortSignal,
   ): Promise<ThreadView> {
     this.assertLive();
     if (args.timeoutMs !== undefined) assertSpawnTimeout(args.timeoutMs);
+    assertSettingsOverride(args);
     caller = canonicalPath(caller);
     if (
       caller !== "/root" &&
@@ -341,6 +351,7 @@ export class ThreadManager {
       throw new Error("Total thread limit reached");
     this.assertCapacity();
     const type = structuredClone(this.options.getType(args.type));
+    applySettingsOverride(type, args);
     const parentRecord = parent && parent !== "/root" ? this.record(parent) : undefined;
     this.assertStartableAncestors(path);
     // Reservation is synchronous: subtree cancellation sees children even during lazy parent reopen.
@@ -447,6 +458,40 @@ export class ThreadManager {
       this.start(record, message);
       return rearm();
     }
+  }
+  /** Pin a thread's model and/or thinking level; live sessions switch from their next request. */
+  async configure(
+    caller: string,
+    path: string,
+    settings: ThreadSettingsOverride,
+  ): Promise<ThreadView> {
+    this.assertLive();
+    caller = canonicalPath(caller);
+    path = canonicalPath(path, caller);
+    this.assertAccess(caller, path);
+    if (path === "/root") throw new Error("Use pi's own model and thinking controls for /root");
+    if (settings.model === undefined && settings.thinkingLevel === undefined)
+      throw new Error("Provide model, thinking, or both");
+    assertSettingsOverride(settings);
+    const record = this.record(path);
+    if (record.view.state === "starting" && record.started) await record.started;
+    const previous = structuredClone(record.definition);
+    applySettingsOverride(record.definition, settings);
+    if (record.driver?.configure) {
+      try {
+        await record.driver.configure(settings);
+      } catch (error) {
+        // Restore in place: the live driver holds this same definition object.
+        for (const key of Object.keys(record.definition)) delete (record.definition as any)[key];
+        Object.assign(record.definition, previous);
+        throw error;
+      }
+    } else {
+      if (settings.model !== undefined) record.view.model = settings.model;
+      if (settings.thinkingLevel !== undefined) record.view.thinkingLevel = settings.thinkingLevel;
+    }
+    this.touch(record);
+    return this.view(record);
   }
   async wait(
     caller: string,
@@ -1160,5 +1205,25 @@ export class ThreadManager {
       throw new Error(
         `${caller} may address only its descendants (not siblings, unrelated trees or ancestors)`,
       );
+  }
+}
+
+const MODEL_OVERRIDE = /^[^\s/]+\/[^\s]+$/;
+function assertSettingsOverride(settings: ThreadSettingsOverride): void {
+  if (settings.model !== undefined && !MODEL_OVERRIDE.test(settings.model))
+    throw new Error("model must be an exact provider/model-id");
+  if (settings.thinkingLevel !== undefined && !THINKING_LEVELS.includes(settings.thinkingLevel))
+    throw new Error(`thinking must be one of ${THINKING_LEVELS.join(", ")}`);
+}
+/** A pinned model replaces the type's preference list; the thread keeps no failover chain. */
+function applySettingsOverride(type: AgentType, settings: ThreadSettingsOverride): void {
+  if (settings.model !== undefined) {
+    type.models = [settings.model];
+    delete type.model;
+    type.pinnedModel = true;
+  }
+  if (settings.thinkingLevel !== undefined) {
+    type.thinkingLevel = settings.thinkingLevel;
+    type.pinnedThinking = true;
   }
 }

@@ -25,6 +25,7 @@ import {
   MAILBOX_FIELD,
 } from "../src/orch/mailbox.ts";
 import { createDriverFactory, isRoutableProviderFailure } from "../src/orch/runtime.ts";
+import { modelIdentity } from "../src/prefs/models.ts";
 import type { AgentDriver, DriverEvent, DriverOptions, TranscriptSnapshot } from "../src/types.ts";
 import type {
   ModelSelectionMode,
@@ -991,6 +992,51 @@ test("isolated real SDK driver without credentials", async (t) => {
           await assertSpawnMatches(nonReasoning);
           ctx.model = undefined;
           assert.throws(() => factory.resolveAgentSettings(plain, "/root"), /unavailable/);
+        } finally {
+          restoreScope();
+        }
+      },
+    );
+
+    await t.test(
+      "a pinned model beats model selection and scope; configure switches live",
+      async () => {
+        const pinned = {
+          name: "pinned",
+          description: "Pinned",
+          systemPrompt: "Work",
+          models: ["runtime-test/fallback"],
+          pinnedModel: true,
+          thinkingLevel: "minimal" as import("../src/types.ts").ThinkingLevel,
+          pinnedThinking: true,
+        };
+        try {
+          setScopedModels("runtime-other/backup");
+          assert.deepEqual(factory.resolveAgentSettings(pinned, "/root"), {
+            model: "runtime-test/fallback",
+            thinkingLevel: "minimal",
+          });
+          modelSelection = "use-current";
+          assert.equal(
+            factory.resolveAgentSettings(pinned, "/root").model,
+            "runtime-test/fallback",
+          );
+          const driver = await create(options({ path: "/root/pinned-live", type: pinned }));
+          await driver.prompt("first");
+          assert.equal(modelIdentity(requests.at(-1)!.model), "runtime-test/fallback");
+          pinned.models = ["runtime-other/backup"];
+          pinned.thinkingLevel = "high";
+          await driver.configure!({ model: "runtime-other/backup", thinkingLevel: "high" });
+          await driver.prompt("second");
+          assert.equal(modelIdentity(requests.at(-1)!.model), "runtime-other/backup");
+          const saved = SessionManager.open(
+            driver.sessionFile!,
+            ctx.sessionManager.getSessionDir(),
+            cwd,
+          ).buildSessionContext();
+          assert.equal(saved.thinkingLevel, "high");
+          assert.equal(factory.resolveModel("runtime-test/fallback"), "runtime-test/fallback");
+          assert.ok(factory.listModels().some((entry) => entry.model === "runtime-other/backup"));
         } finally {
           restoreScope();
         }

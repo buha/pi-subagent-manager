@@ -1,3 +1,10 @@
+import {
+  isLocalModel,
+  loadModelAliases,
+  modelEndpoint,
+  resolveModelQuery,
+  type ModelListing,
+} from "../prefs/model-match.ts";
 import path from "node:path";
 import {
   createAssistantMessageEventStream,
@@ -297,6 +304,8 @@ export function createDriverFactory(
   getRootShellSettings: () => { shellCommandPrefix?: string; shellPath?: string } = () => ({}),
 ): DriverFactory & {
   resolveAgentSettings(type: AgentType, parentPath: string): ResolvedAgentSettings;
+  listModels(): ModelListing[];
+  resolveModel(query: string): string;
 } {
   // Keep resolved settings even after disposal: descendants inherit settings, not the caller's history.
   const resolved = new Map<string, { provider: string; id: string; thinking: ThinkingLevel }>();
@@ -340,14 +349,15 @@ export function createDriverFactory(
       ? resolved.get(`${ctx.sessionManager.getSessionId()}:${parentPath}`)
       : undefined;
     const mode = getModelSelection();
-    const preferences = mode === "use-current" ? undefined : getModelPreferences(type);
+    const preferences =
+      mode === "use-current" && !type.pinnedModel ? undefined : getModelPreferences(type);
     let provider = parent?.provider ?? ctx.model?.provider;
     let id = parent?.id ?? ctx.model?.id;
-    if (mode === "use-current") {
+    if (mode === "use-current" && !type.pinnedModel) {
       provider = ctx.model?.provider;
       id = ctx.model?.id;
     } else if (preferences !== undefined) {
-      const filtering = mode === "pick-first-scoped";
+      const filtering = mode === "pick-first-scoped" && !type.pinnedModel;
       ({ provider, id } = parseModelIdentity(
         selectTypeModelPreference(
           type,
@@ -365,7 +375,12 @@ export function createDriverFactory(
         ? (restored.thinkingLevel as ThinkingLevel)
         : undefined;
     const thinkingLevel =
-      savedThinking ?? type.thinkingLevel ?? parent?.thinking ?? ctx.thinkingLevel ?? "off";
+      (type.pinnedThinking ? type.thinkingLevel : undefined) ??
+      savedThinking ??
+      type.thinkingLevel ??
+      parent?.thinking ??
+      ctx.thinkingLevel ??
+      "off";
     return { provider, id, thinkingLevel };
   };
   const resolveAgentSettings = (type: AgentType, parentPath: string): ResolvedAgentSettings => {
@@ -461,8 +476,10 @@ export function createDriverFactory(
     const restored = options.sessionFile ? sessionManager.buildSessionContext() : undefined;
     const modelSelection = getModelSelection();
     // Use Current ignores definition preferences, including for restored/nested sessions.
-    const modelPreferences =
-      modelSelection === "use-current" ? undefined : getModelPreferences(options.type);
+    let modelPreferences =
+      modelSelection === "use-current" && !options.type.pinnedModel
+        ? undefined
+        : getModelPreferences(options.type);
     let preferenceFloor: string | undefined;
     const floorEntry = [...sessionManager.getBranch()]
       .reverse()
@@ -474,13 +491,17 @@ export function createDriverFactory(
           `Subagent ${JSON.stringify(options.path)} has invalid persisted model failover metadata; start a new session.`,
         );
       preferenceFloor = floor;
-      if (modelPreferences === undefined || !modelPreferences.includes(floor)) {
+      // A pinned model supersedes any failover chain recorded before the pin.
+      if (options.type.pinnedModel && !modelPreferences?.includes(floor))
+        preferenceFloor = undefined;
+      else if (modelPreferences === undefined || !modelPreferences.includes(floor)) {
         throw new Error(
           `Subagent ${JSON.stringify(options.path)} has persisted model failover floor ${JSON.stringify(floor)}, but the current models configuration cannot resolve it. Restore the previous models configuration or start a new session.`,
         );
       }
     }
-    const filteringEnabled = () => getModelSelection() === "pick-first-scoped";
+    const filteringEnabled = () =>
+      getModelSelection() === "pick-first-scoped" && !options.type.pinnedModel;
     const selectModelPreference = (
       scopedModels: readonly ScopedModel[],
       filtering = filteringEnabled(),
@@ -1329,6 +1350,21 @@ export function createDriverFactory(
         unsubscribe();
         return disposeSession();
       },
+      async configure(settings) {
+        assertOpen();
+        if (settings.model !== undefined) {
+          const { provider: nextProvider, id: nextId } = parseModelIdentity(settings.model);
+          const liveScopedModels = normalizeScopedModels(getRootContext().scopedModels);
+          const next = await resolveRuntimeModel(nextProvider, nextId, liveScopedModels);
+          modelPreferences = getModelPreferences(options.type);
+          preferenceFloor = undefined;
+          await session.setModel(next);
+        }
+        // Pi clamps to what the model supports; re-apply after a model change either way.
+        if (options.type.pinnedThinking && options.type.thinkingLevel)
+          session.setThinkingLevel(options.type.thinkingLevel);
+        updateResolved();
+      },
       async sendUpdate(content) {
         assertOpen();
         try {
@@ -1354,5 +1390,46 @@ export function createDriverFactory(
       },
     };
   };
-  return Object.assign(createDriver, { resolveAgentSettings });
+  const modelAliases = () => {
+    const ctx = getRootContext();
+    return loadModelAliases([
+      path.join(getAgentDir(), "subagent-manager"),
+      path.join(ctx.cwd, ".pi", "subagent-manager"),
+    ]);
+  };
+  const listModels = (): ModelListing[] => {
+    const ctx = getRootContext();
+    const scoped = new Set(
+      normalizeScopedModels(ctx.scopedModels).map(({ model }) => modelIdentity(model)),
+    );
+    const current = ctx.model ? modelIdentity(ctx.model) : undefined;
+    return availableModelCandidates()
+      .filter(({ model }) => model.api !== "pi-virtual")
+      .map(({ model }) => ({
+        model: modelIdentity(model),
+        name: model.name && model.name !== model.id ? model.name : undefined,
+        local: isLocalModel(model),
+        endpoint: modelEndpoint(model),
+        reasoning: model.reasoning,
+        scoped: scoped.has(modelIdentity(model)),
+        current: modelIdentity(model) === current,
+      }));
+  };
+  const resolveModel = (query: string): string => {
+    const ctx = getRootContext();
+    const { aliases, diagnostics } = modelAliases();
+    if (diagnostics.length) throw new Error(`Invalid model aliases: ${diagnostics.join("; ")}`);
+    return resolveModelQuery(
+      query,
+      availableModelCandidates()
+        .map(({ model }) => model)
+        .filter((model) => model.api !== "pi-virtual"),
+      {
+        aliases,
+        scoped: normalizeScopedModels(ctx.scopedModels).map(({ model }) => modelIdentity(model)),
+        current: ctx.model ? modelIdentity(ctx.model) : undefined,
+      },
+    );
+  };
+  return Object.assign(createDriver, { resolveAgentSettings, listModels, resolveModel });
 }

@@ -41,6 +41,15 @@ export interface AgentType {
   baseSource?: "bundled" | "user" | "project";
   /** File path of the base definition under the customization, if any. */
   baseFilePath?: string;
+  /** Set on a thread's frozen definition when the caller chose its model; beats mode and scope. */
+  pinnedModel?: boolean;
+  /** Set on a thread's frozen definition when the caller chose its thinking level. */
+  pinnedThinking?: boolean;
+}
+/** Per-thread model/thinking choice; model is an exact provider/model-id. */
+export interface ThreadSettingsOverride {
+  model?: string;
+  thinkingLevel?: ThinkingLevel;
 }
 type ThreadState = "starting" | "running" | "paused" | "completed" | "failed" | "stopped";
 export interface ChildDiagnostic {
@@ -161,6 +170,8 @@ export interface AgentDriver {
   abort(): Promise<void>;
   dispose(): void | Promise<void>;
   sendUpdate(content: string): Promise<void> | void;
+  /** Apply a new model and/or thinking level from the next model request on. */
+  configure?(settings: ThreadSettingsOverride): Promise<void>;
   followUp?(message: string): Promise<boolean | void> | boolean | void;
   sessionFile?: string;
   sessionLeafId?: string | null;
@@ -224,9 +235,17 @@ export interface ThreadService {
   /** Optional for portable adapters; the runtime manager always implements this. */
   observeTranscript?(path: string, listener: TranscriptListener): Promise<TranscriptObservation>;
   spawn(
-    args: { path: string; type: string; task: string; wait?: boolean; timeoutMs?: number },
+    args: {
+      path: string;
+      type: string;
+      task: string;
+      wait?: boolean;
+      timeoutMs?: number;
+    } & ThreadSettingsOverride,
     signal?: AbortSignal,
   ): Promise<ThreadView>;
+  /** Change a thread's model and/or thinking level, live or for its next resume. */
+  configure?(path: string, settings: ThreadSettingsOverride): Promise<ThreadView>;
   /** message and/or timeoutMs (30s–5min). timeoutMs alone only re-arms a running child's report-only timeout. */
   steer(path: string, message?: string, timeoutMs?: number): Promise<ThreadView>;
   wait(path: string, timeoutMs?: number, signal?: AbortSignal): Promise<ThreadView>;
