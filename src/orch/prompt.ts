@@ -1,7 +1,9 @@
 import type { ManagerSettings } from "../prefs/settings.ts";
 import { checklistGuidance } from "./checklist-integration.ts";
 
-export function delegationGuidance(canSpawnChildren: boolean): string {
+export function delegationGuidance(canSpawnChildren: boolean, hasSpawnTools = true): string {
+  if (canSpawnChildren && !hasSpawnTools)
+    return "Your tools do not include agent_spawn, so you cannot spawn subagents. Complete your assigned work yourself.";
   return canSpawnChildren
     ? "You may spawn subagents of your own if useful, subject to your tools, assigned scope, and shared concurrency limits."
     : "You are at the maximum agent depth and cannot spawn any more subagents. Complete your assigned work yourself.";
