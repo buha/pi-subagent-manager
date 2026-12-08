@@ -33,10 +33,38 @@ test("getModelPreferences rejects ambiguous or malformed values", () => {
     { models: "p/model" },
     { models: [] },
     { models: ["p/model", "p/model"] },
-    { models: ["bad"] },
+    { models: ["bad id"] },
   ]) {
     assert.throws(() => getModelPreferences(type), JSON.stringify(type));
   }
+});
+
+test("getModelPreferences accepts provider-only preferences", () => {
+  assert.deepEqual(getModelPreferences({ models: ["local-8001"] }), ["local-8001"]);
+  assert.deepEqual(getModelPreferences({ model: "local-8001" }), ["local-8001"]);
+  assert.deepEqual(getModelPreferences({ models: ["p/first", "local-8001"] }), [
+    "p/first",
+    "local-8001",
+  ]);
+});
+
+test("selectPreferredModel resolves provider-only preferences to any served model on that provider", () => {
+  const type = { name: "local", models: ["local-8001"] };
+  assert.equal(selectPreferredModel(type, eligible("local-8001/model-a")), "local-8001/model-a");
+  assert.equal(selectPreferredModel(type, eligible("local-8001/model-b", "o/choice")), "local-8001/model-b");
+  assert.throws(() => selectPreferredModel(type, eligible("o/choice")), /local-8001/);
+  assert.throws(() => selectPreferredModel(type, []), /\(none\)/);
+});
+
+test("selectPreferredModel failover order works across exact and provider-only preferences", () => {
+  const type = { name: "mixed", models: ["local-8001/qwen", "local-8001", "o/fallback"] };
+  assert.equal(selectPreferredModel(type, eligible("local-8001/qwen")), "local-8001/qwen");
+  assert.equal(selectPreferredModel(type, eligible("local-8001/gemma")), "local-8001/gemma");
+  assert.equal(selectPreferredModel(type, eligible("o/fallback", "o/other")), "o/fallback");
+  assert.throws(
+    () => selectPreferredModel(type, eligible("other/x")),
+    /mixed[\s\S]*local-8001[\s\S]*o\/fallback[\s\S]*other\/x/,
+  );
 });
 
 test("selectPreferredModel uses preference order and returns undefined without preferences", () => {
